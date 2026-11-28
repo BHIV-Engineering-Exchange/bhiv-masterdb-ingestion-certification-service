@@ -1,0 +1,45 @@
+{
+  "manifest_version": "1.0",
+  "generated_at": "2026-11-28T00:00:00Z",
+  "task_id": "T-GOV-002",
+  "schemas": [
+    {
+      "schema_id": "dataset_ingestion_v1",
+      "version": "1.0",
+      "status": "FROZEN",
+      "description": "Inbound payload contract for dataset ingestion into MDU pipeline.",
+      "fields": {
+        "dataset_id": {"type": "string", "required": true},
+        "dataset_path": {"type": "string", "required": true},
+        "metadata_path": {"type": "string", "required": false},
+        "actor": {"type": "string", "required": true}
+      }
+    },
+    {
+      "schema_id": "package_promote_v1",
+      "version": "1.0",
+      "status": "FROZEN",
+      "description": "Contract for promoting a package through MDU state machine.",
+      "fields": {
+        "package_id": {"type": "string", "required": true},
+        "to_status": {"type": "string", "required": true},
+        "actor": {"type": "string", "required": true},
+        "reason": {"type": "string", "required": false}
+      }
+    },
+    {
+      "schema_id": "schema_manifest_entry_v1",
+      "version": "1.0",
+      "status": "FROZEN",
+      "description": "Self-describing entry for each schema registered in MDU registry.",
+      "fields": {
+        "schema_id": {"type": "string", "required": true},
+        "version": {"type": "string", "required": true},
+        "status": {"type": "string", "required": true},
+        "description": {"type": "string", "required": true},
+        "fields": {"type": "object", "required": true}
+      }
+    }
+  ]
+}
+
