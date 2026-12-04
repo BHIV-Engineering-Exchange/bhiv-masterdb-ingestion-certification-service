@@ -183,6 +183,8 @@ from services.bucket_client import BucketClient, BucketUnavailableError
 
 from api.production import router as production_router
 from api.pravah import router as pravah_router
+from api.vajra import router as vajra_router
+from services.vajra.service import VajraRepositoryService
 from security.middleware import ReplayMitigationTable, RS256JWTVerifier, SecurityMiddleware
 from services.crypto_audit_emitter import CryptoAuditEmitter
 from services.pravah_ledger import PravahReplayLedger
@@ -325,6 +327,7 @@ app.state.pravah_ledger = pravah_ledger
 app.state.pravah_state_machine = pravah_state_machine
 app.state.event_pipeline = event_pipeline
 app.include_router(pravah_router)
+app.include_router(vajra_router)
 
 logger = logging.getLogger("masterdb")
 if not logger.handlers:
@@ -544,6 +547,10 @@ def _sql_store(subdir: str):
     if not _DATABASE_URL:
         return None
     return SqlArtifactStore(_DATABASE_URL, store_name=subdir)
+
+
+vajra_service = VajraRepositoryService(database_url=_DATABASE_URL or "sqlite:///:memory:")
+app.state.vajra_service = vajra_service
 
 
 earthquake_observation_service = EarthquakeObservationService(
