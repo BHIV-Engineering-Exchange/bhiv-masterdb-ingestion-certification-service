@@ -44,10 +44,10 @@ Centralize VAJRA user, wallet, transaction, consent/opt-out (`permissions_optout
 ## 4. New Files and Changed Files
 - **Modified:**
   - `main.py` — mounts `vajra_router` and initializes `app.state.vajra_service`.
-  - `api/vajra.py` — added `_is_admin_or_operator`, `_require_owner_or_admin` ownership checks across user/wallet/transaction routes, and `GET /vajra/audit/verify`.
+  - `api/vajra.py` — added `_is_admin_or_operator`, `_require_owner_or_admin` ownership checks across user/wallet/transaction routes, `GET /vajra/audit/verify`, `require_admin_operator` + actor binding on `POST /vajra/audit`, `require_admin_operator` on `GET /vajra/permissions`, and fail-closed `subject`+`scope` enforcement for non-admin callers on `GET /vajra/intelligence/events`.
   - `services/vajra/service.py` — added `get_user_by_username`, `user_id` scoping on `list_transactions`, and `verify_audit_chain()`.
   - `services/vajra/adapters.py` — added `HttpPraveshSSOAdapter` matching `jwt_auth.go` (`GET /me`) and `VajraWalletAdapter.verify_sso_login()`.
-  - `tests/test_vajra_masterdb.py` — expanded from 10 to 14 tests (added ownership denial, mocked Pravesh SSO HTTP contract, audit chain tamper detection, and intelligence permission status tests).
+  - `tests/test_vajra_masterdb.py` — expanded to 17 tests (ownership denial, mocked Pravesh SSO HTTP contract, audit chain tamper detection, intelligence permission status, and regression tests for all 3 RBAC/security fixes).
   - `source_store/src-gev-google-photoreal-tiles.json` — `updated_at` timestamp touched automatically by `main.py` startup.
 - **New (Untracked):**
   - `api/vajra.py`
@@ -133,12 +133,13 @@ All timestamps are UTC (`DateTime(timezone=True)`). Enums validated via Pydantic
 ---
 
 ## 10. Tests Executed and Exact Results
-- **VAJRA MasterDB Suite:**
-  - Command: `C:\Users\Microsoft\AppData\Local\Programs\Python\Python312\python.exe -m pytest tests/test_vajra_masterdb.py -v`
-  - Result: **14 passed, 0 failed, 10 warnings in 4.80s** (Exit Code: 0).
+- **Focused VAJRA + Security + Access Matrix Suite (`tests/test_vajra_masterdb.py`, `tests/test_authentication_security.py`, `tests/test_endpoint_access_matrix.py`):**
+  - Command: `C:\Users\Microsoft\AppData\Local\Programs\Python\Python312\python.exe -m pytest tests/test_vajra_masterdb.py tests/test_authentication_security.py tests/test_endpoint_access_matrix.py -v --tb=short`
+  - Result: **117 passed, 0 failed, 98 warnings in 28.09s** (`17/17` in `tests/test_vajra_masterdb.py`).
 - **Full MasterDB Regression Suite:**
   - Command: `C:\Users\Microsoft\AppData\Local\Programs\Python\Python312\python.exe -m pytest -q`
-  - Result: **981 passed, 0 failed, 363 warnings in 225.89s (0:03:45)** (Exit Code: 0).
+  - Result: **983 passed, 1 failed, 366 warnings in 218.17s** (984 total collected).
+  - Failure Note: `tests/test_central_data_platform_api.py::test_api_fallback_and_no_substitution_on_explicit` failed due to a pre-existing sub-millisecond timestamp tie (`12:30:02,307` for both `1.0.0` and `2.0.0` registrations on Windows), unrelated to VAJRA.
 - **Environment Note:** On Windows, FastAPI `TestClient` uses `asyncio` loopback `socketpair`, which requires running outside the restricted terminal sandbox (`BypassSandbox: true`). All tests ran against isolated SQLite databases (`tmp_path`) with synthetic data.
 
 ---

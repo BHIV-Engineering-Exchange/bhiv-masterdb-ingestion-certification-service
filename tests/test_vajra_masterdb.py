@@ -655,3 +655,67 @@ def test_intelligence_permission_status_endpoint(client):
     assert granted.status_code == 200
     assert granted.json()["allowed"] is True
     assert granted.json()["state"] == "GRANT"
+
+
+def test_intelligence_events_requires_subject_and_scope_for_non_admin(client):
+    admin_headers = get_test_auth_headers(actor="admin", roles=["admin"])
+    viewer_headers = get_test_auth_headers(actor="intel-viewer", roles=["viewer"])
+    subj = pseudonymize_subject("scoped-subject-99")
+
+    # Grant permission only to "trusted-requester", not "intel-viewer"
+    client.post(
+        "/vajra/permissions",
+        headers=admin_headers,
+        json={
+            "subject": subj,
+            "requester": "trusted-requester",
+            "scope": "events:read",
+            "state": "GRANT",
+            "trace_id": "tr-scope-1",
+            "evidence_ref": f"sha256:{_sample_digest('scope-grant')}",
+        },
+    )
+
+    # Viewer omitting subject and scope must be denied (403)
+    assert client.get("/vajra/intelligence/events", headers=viewer_headers).status_code == 403
+    # Viewer omitting one of subject/scope must be rejected (400)
+    assert client.get("/vajra/intelligence/events", headers=viewer_headers, params={"subject": subj}).status_code == 400
+    assert client.get("/vajra/intelligence/events", headers=viewer_headers, params={"scope": "events:read"}).status_code == 400
+    # Viewer cannot spoof requester="trusted-requester"
+    assert client.get(
+        "/vajra/intelligence/events",
+        headers=viewer_headers,
+        params={"subject": subj, "scope": "events:read", "requester": "trusted-requester"},
+    ).status_code == 403
+
+
+def test_audit_write_requires_admin_and_binds_actor(client):
+    viewer_headers = get_test_auth_headers(actor="viewer-1", roles=["viewer"])
+    operator_headers = get_test_auth_headers(actor="ops-user", roles=["operator"])
+    payload = {
+        "trace_id": "tr-aud-sec-1",
+        "request_id": "req-aud-sec-1",
+        "capability_id": "cap-vajra",
+        "dataset_id": "vajra.transactions",
+        "action": "tx_committed",
+        "actor": "spoofed-actor",
+        "content_digest": _sample_digest("aud-sec"),
+        "record_count": 1,
+        "status": "completed",
+    }
+
+    assert client.post("/vajra/audit", json=payload).status_code == 401
+    assert client.post("/vajra/audit", headers=viewer_headers, json=payload).status_code == 403
+
+    ok = client.post("/vajra/audit", headers=operator_headers, json=payload)
+    assert ok.status_code == 201
+    assert ok.json()["actor"] == "ops-user"
+
+
+def test_permissions_listing_requires_admin_operator(client):
+    viewer_headers = get_test_auth_headers(actor="viewer-2", roles=["viewer"])
+    admin_headers = get_test_auth_headers(actor="admin", roles=["admin"])
+
+    assert client.get("/vajra/permissions").status_code == 401
+    assert client.get("/vajra/permissions", headers=viewer_headers).status_code == 403
+    assert client.get("/vajra/permissions", headers=admin_headers).status_code == 200

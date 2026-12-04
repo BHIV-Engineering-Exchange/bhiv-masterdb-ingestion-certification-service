@@ -289,7 +289,7 @@ def list_vajra_permissions(
     requester: Optional[str] = Query(default=None),
     state: Optional[str] = Query(default=None),
     limit: int = Query(default=50, ge=1, le=200),
-    identity: AuthIdentity = Depends(get_identity),
+    identity: AuthIdentity = Depends(require_admin_operator),
 ) -> Dict[str, Any]:
     svc = _get_vajra_service(request)
     return {"permissions": svc.list_permissions(subject=subject, requester=requester, state=state, limit=limit)}
@@ -299,10 +299,11 @@ def list_vajra_permissions(
 def create_vajra_audit_entry(
     body: AuditProvenanceRequest,
     request: Request,
-    identity: AuthIdentity = Depends(get_identity),
+    identity: AuthIdentity = Depends(require_admin_operator),
 ) -> Dict[str, Any]:
     svc = _get_vajra_service(request)
-    return svc.record_audit_provenance(body)
+    bound_body = body.model_copy(update={"actor": identity.actor})
+    return svc.record_audit_provenance(bound_body)
 
 
 @router.get("/vajra/audit")
@@ -347,13 +348,23 @@ def intelligence_get_events(
     (REVOKE / RESTRICT / missing record denies access with HTTP 403).
     """
     svc = _get_vajra_service(request)
-    if subject or scope:
-        if not (subject and scope):
+    if bool(subject) != bool(scope):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Both 'subject' and 'scope' are required for permission verification.",
+        )
+    if not (subject and scope):
+        if not _is_admin_or_operator(identity):
             raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Both 'subject' and 'scope' are required for permission verification.",
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Explicit 'subject' and 'scope' are required for permission verification.",
             )
-        effective_requester = requester or identity.actor
+    else:
+        effective_requester = (
+            (requester or identity.actor)
+            if _is_admin_or_operator(identity)
+            else identity.actor
+        )
         try:
             svc.verify_permission_or_raise(subject=subject, requester=effective_requester, scope=scope)
         except VajraPermissionDeniedError as exc:
