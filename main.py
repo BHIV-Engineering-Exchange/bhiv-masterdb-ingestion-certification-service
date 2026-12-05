@@ -183,6 +183,9 @@ from services.bucket_client import BucketClient, BucketUnavailableError
 
 from api.production import router as production_router
 from api.pravah import router as pravah_router
+from api.vajra import router as vajra_router
+from services.vajra.schema import resolve_vajra_database_url
+from services.vajra.service import VajraRepositoryService
 from security.middleware import ReplayMitigationTable, RS256JWTVerifier, SecurityMiddleware
 from services.crypto_audit_emitter import CryptoAuditEmitter
 from services.pravah_ledger import PravahReplayLedger
@@ -325,6 +328,7 @@ app.state.pravah_ledger = pravah_ledger
 app.state.pravah_state_machine = pravah_state_machine
 app.state.event_pipeline = event_pipeline
 app.include_router(pravah_router)
+app.include_router(vajra_router)
 
 logger = logging.getLogger("masterdb")
 if not logger.handlers:
@@ -544,6 +548,15 @@ def _sql_store(subdir: str):
     if not _DATABASE_URL:
         return None
     return SqlArtifactStore(_DATABASE_URL, store_name=subdir)
+
+
+_vajra_db_url = resolve_vajra_database_url(
+    database_url=_DATABASE_URL,
+    storage_dir=_STORAGE_ROOT,
+    is_production=_IS_PRODUCTION,
+)
+vajra_service = VajraRepositoryService(database_url=_vajra_db_url)
+app.state.vajra_service = vajra_service
 
 
 earthquake_observation_service = EarthquakeObservationService(
@@ -2236,6 +2249,18 @@ def ready() -> JSONResponse:
         except Exception as exc:  # noqa: BLE001
             checks["persistence"] = f"error: {exc}"
             ok = False
+
+    try:
+        vajra_svc = getattr(app.state, "vajra_service", None)
+        if vajra_svc is None:
+            checks["vajra_db"] = "error: vajra_service is not initialized"
+            ok = False
+        else:
+            vajra_svc.ping()
+            checks["vajra_db"] = "ok"
+    except Exception as exc:  # noqa: BLE001 - readiness probe, report any failure
+        checks["vajra_db"] = f"error: {exc}"
+        ok = False
 
     status_code = 200 if ok else 503
     return JSONResponse(status_code=status_code, content={"status": "ok" if ok else "degraded", "checks": checks})
