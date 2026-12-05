@@ -21,6 +21,7 @@ from services.vajra.models import (
     WalletLoginRequest,
     WalletRegisterRequest,
 )
+from services.vajra.schema import resolve_vajra_database_url
 from services.vajra.service import (
     VajraAuthenticationError,
     VajraConflictError,
@@ -35,27 +36,42 @@ router = APIRouter(tags=["vajra"])
 def _get_vajra_service(request: Request) -> VajraRepositoryService:
     svc: Optional[VajraRepositoryService] = getattr(request.app.state, "vajra_service", None)
     if svc is None:
-        import os
-        db_url = os.environ.get("MASTERDB_DATABASE_URL") or "sqlite:///:memory:"
+        db_url = resolve_vajra_database_url(
+            database_url=os.environ.get("MASTERDB_DATABASE_URL"),
+            storage_dir=os.environ.get("MASTERDB_STORAGE_DIR"),
+        )
         svc = VajraRepositoryService(database_url=db_url)
         request.app.state.vajra_service = svc
     return svc
 
 
-def _issue_wallet_token(request: Request, username: str) -> Optional[Dict[str, Any]]:
+def _issue_wallet_token(request: Request, username: str) -> Dict[str, Any]:
     """Issue a MasterDB JWT for the authenticated wallet user when local issuance is enabled."""
     import main
 
     auth_svc = getattr(main, "auth_service", None)
     if auth_svc is None:
-        return None
+        return {
+            "access_token": None,
+            "token_type": "bearer",
+            "issued": False,
+            "reason": "auth_service_unavailable",
+            "required_auth": "RS256",
+        }
     if getattr(auth_svc, "is_production", False):
-        return None
+        return {
+            "access_token": None,
+            "token_type": "bearer",
+            "issued": False,
+            "reason": "local_token_issuance_disabled_in_production",
+            "required_auth": "RS256",
+        }
     token, expires_at = auth_svc.issue_token(actor=username, roles=["viewer", "vajra-wallet-user"])
     return {
         "access_token": token,
         "token_type": "bearer",
         "expires_at": expires_at,
+        "issued": True,
     }
 
 
@@ -98,9 +114,7 @@ def wallet_register(body: WalletRegisterRequest, request: Request) -> Dict[str, 
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
 
-    token_info = _issue_wallet_token(request, result["user"]["username"])
-    if token_info:
-        result["auth"] = token_info
+    result["auth"] = _issue_wallet_token(request, result["user"]["username"])
     return result
 
 
@@ -112,9 +126,7 @@ def wallet_login(body: WalletLoginRequest, request: Request) -> Dict[str, Any]:
     except VajraAuthenticationError as exc:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=str(exc)) from exc
 
-    token_info = _issue_wallet_token(request, result["user"]["username"])
-    if token_info:
-        result["auth"] = token_info
+    result["auth"] = _issue_wallet_token(request, result["user"]["username"])
     return result
 
 

@@ -42,7 +42,7 @@ from services.vajra.models import (
     WalletRegisterRequest,
     WalletType,
 )
-from services.vajra.schema import configure_vajra_engine, migrate_vajra_schema
+from services.vajra.schema import configure_vajra_engine, migrate_vajra_schema, resolve_vajra_database_url
 from services.vajra.security import (
     compute_audit_entry_hash,
     compute_content_digest,
@@ -719,3 +719,66 @@ def test_permissions_listing_requires_admin_operator(client):
     assert client.get("/vajra/permissions").status_code == 401
     assert client.get("/vajra/permissions", headers=viewer_headers).status_code == 403
     assert client.get("/vajra/permissions", headers=admin_headers).status_code == 200
+
+
+def test_production_wallet_register_and_login_auth_contract(client, monkeypatch):
+    monkeypatch.setenv("ENVIRONMENT", "production")
+
+    reg = client.post(
+        "/wallet/api/register",
+        json={
+            "username": "prod_wallet_user",
+            "email": "prod_wallet@example.org",
+            "password": "StrongPassword!99",
+            "public_key": "pub_ed25519_prod_00000001",
+        },
+    )
+    assert reg.status_code == 201, reg.text
+    expected_auth = {
+        "access_token": None,
+        "token_type": "bearer",
+        "issued": False,
+        "reason": "local_token_issuance_disabled_in_production",
+        "required_auth": "RS256",
+    }
+    assert reg.json()["auth"] == expected_auth
+
+    login = client.post(
+        "/wallet/api/login",
+        json={"username": "prod_wallet_user", "password": "StrongPassword!99"},
+    )
+    assert login.status_code == 200, login.text
+    assert login.json()["auth"] == expected_auth
+
+
+def test_vajra_refuses_silent_in_memory_fallback_in_production(monkeypatch, tmp_path):
+    with pytest.raises(RuntimeError, match="silent in-memory SQLite fallback is prohibited"):
+        resolve_vajra_database_url(database_url=None, storage_dir=None, is_production=True)
+
+    with pytest.raises(RuntimeError, match="ephemeral"):
+        resolve_vajra_database_url(database_url="sqlite:///:memory:", storage_dir=None, is_production=True)
+
+    resolved = resolve_vajra_database_url(database_url=None, storage_dir=str(tmp_path), is_production=True)
+    assert resolved.startswith("sqlite:///")
+    assert resolved.endswith("vajra.db")
+
+    monkeypatch.setenv("ENVIRONMENT", "production")
+    with pytest.raises(RuntimeError, match="ephemeral database"):
+        VajraRepositoryService(database_url="sqlite:///:memory:")
+
+
+def test_ready_endpoint_reports_vajra_db_health(client, monkeypatch):
+    ok_resp = client.get("/ready")
+    assert ok_resp.status_code == 200
+    assert ok_resp.json()["checks"]["vajra_db"] == "ok"
+
+    class BrokenVajraService:
+        def ping(self):
+            raise ConnectionError("VAJRA schema unreachable")
+
+    monkeypatch.setattr(main.app.state, "vajra_service", BrokenVajraService())
+    err_resp = client.get("/ready")
+    assert err_resp.status_code == 503
+    err_data = err_resp.json()
+    assert err_data["status"] == "degraded"
+    assert "VAJRA schema unreachable" in err_data["checks"]["vajra_db"]

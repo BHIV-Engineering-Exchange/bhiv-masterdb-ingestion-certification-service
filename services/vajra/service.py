@@ -43,7 +43,8 @@ from services.vajra.models import (
     new_id,
     utcnow,
 )
-from services.vajra.schema import configure_vajra_engine, migrate_vajra_schema
+from services.startup_config import is_ephemeral_db_url, sanitize_db_url
+from services.vajra.schema import configure_vajra_engine, is_production_env, migrate_vajra_schema
 from services.vajra.security import (
     compute_audit_entry_hash,
     hash_password,
@@ -99,6 +100,10 @@ class VajraRepositoryService:
     """Centralized data-access and business-logic service for `vajra` tables."""
 
     def __init__(self, database_url: str = "sqlite:///:memory:") -> None:
+        if is_production_env() and is_ephemeral_db_url(database_url):
+            raise RuntimeError(
+                f"VAJRA repository cannot use ephemeral database '{sanitize_db_url(database_url)}' in production mode."
+            )
         self.database_url = database_url
         self._engine = configure_vajra_engine(database_url)
         migrate_vajra_schema(self._engine)
