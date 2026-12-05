@@ -1200,3 +1200,31 @@ into BCAES so BIQOS snapshot shows non-zero capability count.
 ### Rollback
 No production changes made in Stage B. All work was read-only 
 assessment and local test execution. No rollback required.
+
+
+---
+
+# T-GOV-002 — MDU Schema Manifest & Contract Freeze Gate Hardening
+**Candidate:** Aryan Sawant | **Date:** 2026-11-28 | **Self-Audit Score:** 92/100
+
+## Summary
+Delivered production-hardened Static Schema Registry with Contract Freeze Gate for Master Data Unit. 50-run SHA-256 determinism verified. 74 new tests, 100% pass rate. Full suite: 1041 passed, 0 failed.
+
+## Deliverables
+| File | Status |
+|---|---|
+| `mdu/registry.py` | ✅ Static registry, MappingProxyType immutability |
+| `schema_manifest.json` | ✅ JSON manifest, 3 schemas at v1.0 |
+| `contracts/schemas.py` | ✅ 6 Pydantic v2 contracts |
+| `docs/ADR-T-GOV-002.md` | ✅ Architecture Decision Record |
+| `tests/unit/test_mdu_registry.py` | ✅ 19 tests |
+| `tests/unit/test_contracts_schemas.py` | ✅ 19 tests |
+| `tests/integration/test_mdu_schema_integration.py` | ✅ 18 tests |
+| `tests/unit/test_mdu_determinism.py` | ✅ 18 tests (50-run determinism) |
+
+## Verification
+- 50-run SHA-256 registry hash: identical across all runs ✅
+- Forbidden pattern `dynamic_schema_injection`: blocked by MappingProxyType ✅
+- Zero unhandled exceptions on malformed input ✅
+- All schemas frozen at v1.0 ✅
+- Full suite: 1041 passed, 0 failed ✅
