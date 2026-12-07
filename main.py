@@ -184,6 +184,9 @@ from services.bucket_client import BucketClient, BucketUnavailableError
 from api.production import router as production_router
 from api.pravah import router as pravah_router
 from api.vajra import router as vajra_router
+from api.governance import router as governance_router
+from api.governance_review import router as governance_review_router
+from governance.security.middleware import SecurityError as GovernanceSecurityError
 from services.vajra.schema import resolve_vajra_database_url
 from services.vajra.service import VajraRepositoryService
 from security.middleware import ReplayMitigationTable, RS256JWTVerifier, SecurityMiddleware
@@ -308,12 +311,30 @@ app.state.audit_emitter = production_audit_emitter
 app.include_router(production_router)
 
 
+_GOVERNANCE_V1_PREFIXES = (
+    "/api/v1/health",
+    "/api/v1/governance",
+    "/api/v1/convergence",
+    "/api/v1/semantic",
+    "/api/v1/pravah",
+    "/api/v1/masterdb",
+    "/api/v1/integration",
+    "/api/v1/review",
+)
+
+
+def _is_governance_v1_path(path: str) -> bool:
+    return path.startswith(_GOVERNANCE_V1_PREFIXES)
+
+
 @app.middleware("http")
 async def request_id_middleware(request: Request, call_next):
     request_id = uuid4().hex
     request.state.request_id = request_id
     response = await call_next(request)
     response.headers["X-Request-ID"] = request_id
+    if _is_governance_v1_path(request.url.path) and "X-Trace-ID" not in response.headers:
+        response.headers["X-Trace-ID"] = request_id
     return response
 
 
@@ -329,6 +350,8 @@ app.state.pravah_state_machine = pravah_state_machine
 app.state.event_pipeline = event_pipeline
 app.include_router(pravah_router)
 app.include_router(vajra_router)
+app.include_router(governance_router)
+app.include_router(governance_review_router)
 
 logger = logging.getLogger("masterdb")
 if not logger.handlers:
@@ -376,17 +399,31 @@ def _error_body(request: Request, error_type: str, message: str) -> Dict[str, An
 
 @app.exception_handler(HTTPException)
 async def http_exception_handler(request: Request, exc: HTTPException) -> JSONResponse:
+    req_id = getattr(request.state, "request_id", "unavailable")
     logger.warning(
         "HTTPException request_id=%s %s at %s: %s",
-        getattr(request.state, "request_id", "unavailable"),
+        req_id,
         exc.status_code,
         request.url.path,
         exc.detail,
     )
+    if _is_governance_v1_path(request.url.path):
+        return JSONResponse(
+            status_code=exc.status_code,
+            content={
+                "status": "error",
+                "error_type": "HTTPException",
+                "status_code": exc.status_code,
+                "detail": exc.detail,
+                "trace_id": req_id,
+                "path": request.url.path,
+            },
+            headers={"X-Request-ID": req_id, "X-Trace-ID": req_id},
+        )
     return JSONResponse(
         status_code=exc.status_code,
         content=_error_body(request, "http_error", exc.detail),
-        headers={"X-Request-ID": getattr(request.state, "request_id", "unavailable")},
+        headers={"X-Request-ID": req_id},
     )
 
 
@@ -397,10 +434,50 @@ from fastapi.exceptions import RequestValidationError
 async def validation_exception_handler(request: Request, exc: RequestValidationError) -> JSONResponse:
     logger.warning("Validation error at %s: %s", request.url.path, exc.errors())
     errors = exc.errors()
+    if _is_governance_v1_path(request.url.path):
+        req_id = getattr(request.state, "request_id", "unavailable")
+        formatted_errors = [
+            {
+                "field": " -> ".join(str(loc) for loc in err.get("loc", [])),
+                "message": err.get("msg", "Schema validation failure"),
+                "type": err.get("type", "value_error"),
+            }
+            for err in errors
+        ]
+        return JSONResponse(
+            status_code=422,
+            content={
+                "status": "error",
+                "error_type": "SchemaValidationError",
+                "status_code": 422,
+                "detail": "Inbound request schema violated MasterDB contract specifications.",
+                "validation_errors": formatted_errors,
+                "path": request.url.path,
+            },
+            headers={"X-Request-ID": req_id, "X-Trace-ID": req_id},
+        )
     msg = "; ".join(f"{'.'.join(str(loc) for loc in err.get('loc', []))}: {err.get('msg')}" for err in errors)
     return JSONResponse(
         status_code=422,
         content=_error_body(request, "validation_error", msg or "Request validation failed."),
+    )
+
+
+@app.exception_handler(GovernanceSecurityError)
+async def governance_security_error_handler(request: Request, exc: GovernanceSecurityError) -> JSONResponse:
+    req_id = getattr(request.state, "request_id", "unavailable")
+    logger.warning("GovernanceSecurityError [%s] at %s: %s", exc.status_code, request.url.path, exc.message)
+    return JSONResponse(
+        status_code=exc.status_code,
+        content={
+            "status": "error",
+            "error_type": type(exc).__name__,
+            "status_code": exc.status_code,
+            "detail": exc.message,
+            "trace_id": req_id,
+            "path": request.url.path,
+        },
+        headers={"X-Request-ID": req_id, "X-Trace-ID": req_id},
     )
 
 
@@ -416,6 +493,20 @@ async def permission_error_handler(request: Request, exc: PermissionError) -> JS
 @app.exception_handler(Exception)
 async def unhandled_exception_handler(request: Request, exc: Exception) -> JSONResponse:
     logger.error("Unhandled exception at %s: %s", request.url.path, exc, exc_info=True)
+    if _is_governance_v1_path(request.url.path):
+        req_id = getattr(request.state, "request_id", "unavailable")
+        return JSONResponse(
+            status_code=500,
+            content={
+                "status": "error",
+                "error_type": "InternalServerError",
+                "status_code": 500,
+                "detail": "An internal boundary error occurred.",
+                "trace_id": req_id,
+                "path": request.url.path,
+            },
+            headers={"X-Request-ID": req_id, "X-Trace-ID": req_id},
+        )
     return JSONResponse(
         status_code=500,
         content=_error_body(request, "internal_error", "An unexpected error occurred."),

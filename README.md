@@ -533,3 +533,14 @@ services/shared_*        Phase 2/4/5 — generic record engine, six service
                          version-compatibility utility
 shared_store/            Per-dataset JSON record storage (created on first use)
 ```
+
+## Constitutional Governance & Convergence Layer (`T-GOV-F01` / `T-GOV-002`)
+
+MASTERDB additionally integrates the **Constitutional Governance, Audit & Convergence** subsystem (`governance/`, `api/governance.py`, `api/governance_review.py`) mounted onto `main.app`:
+
+- **Governance & 10-Gate Evaluation (`POST /api/v1/governance/evaluate`, `/api/v1/governance/audit`, `/api/v1/governance/access-check`):** 11-tier dataset classification, 6-tuple constitutional access control, and synthetic fixture quarantine.
+- **Convergence Review & Section 16 Disputes (`POST /api/v1/convergence/review`, `/api/v1/review/*`):** 9-stage Day 3 review orchestration and Parikshak evaluation interoperability.
+- **Pravah Governance Replay & OCC (`POST /api/v1/pravah/stream`, `/api/v1/pravah/replay`, `/api/v1/governance/concurrency/transition`):** Cryptographic SHA-256 hash-chained replay ledger and Optimistic Concurrency Control (OCC) DFA state machine.
+- **FIN / VANA & Biotech Governance (`POST /api/v1/integration/*`, `governance/integrations/biotech_sources_governance.py`):** Real FSI ISFR 2023 / Thane Creek mangrove datasets, ESG carbon underwriting, and 10-gate pharmacovigilance/biotech source verification.
+
+Full governance specifications, audit matrices, and CP1 evidence packets live under [`docs/governance/`](docs/governance/README.md) and [`evidence_packet/governance_convergence/`](evidence_packet/governance_convergence/BLOCKERS.md), with isolated tests in `tests/governance/`.
