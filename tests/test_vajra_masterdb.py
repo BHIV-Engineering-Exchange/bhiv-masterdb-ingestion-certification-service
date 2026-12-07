@@ -585,6 +585,82 @@ def test_pravesh_sso_http_adapter_contract(isolated_vajra_service):
         wallet_adapter.verify_sso_login("bad-token")
 
 
+def test_pravesh_sso_rejects_guest_and_malformed_user_payloads(isolated_vajra_service):
+    svc, _ = isolated_vajra_service
+
+    def _mock_handler(request: httpx.Request) -> httpx.Response:
+        cookie = request.headers.get("Cookie", "")
+        if "guest-session" in cookie:
+            return httpx.Response(
+                200,
+                json={
+                    "user": {
+                        "user_id": "guest-001",
+                        "email": "guest@example.org",
+                        "roles": ["guest"],
+                        "allowedApps": ["vajra"],
+                        "isGuest": True,
+                    }
+                },
+            )
+        if "non-guest-explicit" in cookie:
+            return httpx.Response(
+                200,
+                json={
+                    "user": {
+                        "user_id": "prv-201",
+                        "email": "member@example.org",
+                        "roles": ["user"],
+                        "allowedApps": ["vajra"],
+                        "isGuest": False,
+                    }
+                },
+            )
+        if "missing-is-guest" in cookie:
+            return httpx.Response(
+                200,
+                json={
+                    "user": {
+                        "user_id": "prv-202",
+                        "email": "legacy@example.org",
+                        "roles": ["user"],
+                        "allowedApps": ["vajra"],
+                    }
+                },
+            )
+        if "missing-user-obj" in cookie:
+            return httpx.Response(200, json={"ok": True})
+        if "invalid-user-type" in cookie:
+            return httpx.Response(200, json={"user": "not-a-dict"})
+        if "malformed-json" in cookie:
+            return httpx.Response(200, text="not-json")
+        return httpx.Response(401, json={"error": "unauthorized"})
+
+    adapter = HttpPraveshSSOAdapter(
+        auth_api_url="https://pravesh.example.test/api",
+        transport=httpx.MockTransport(_mock_handler),
+    )
+    wallet_adapter = VajraWalletAdapter(svc, sso_adapter=adapter)
+
+    # 1. HTTP 200 + isGuest=True -> rejected
+    with pytest.raises(VajraAuthenticationError, match="guest"):
+        wallet_adapter.verify_sso_login("guest-session")
+
+    # 2. HTTP 200 + isGuest=False -> accepted
+    claims_false = wallet_adapter.verify_sso_login("non-guest-explicit")
+    assert claims_false["user_id"] == "prv-201"
+    assert "vajra" in claims_false["allowedApps"]
+
+    # 3. Missing isGuest -> existing safe behavior preserved
+    claims_missing = wallet_adapter.verify_sso_login("missing-is-guest")
+    assert claims_missing["user_id"] == "prv-202"
+
+    # 4. Invalid/missing user object or malformed JSON -> safely rejected
+    for bad_tok in ("missing-user-obj", "invalid-user-type", "malformed-json"):
+        with pytest.raises(VajraAuthenticationError):
+            wallet_adapter.verify_sso_login(bad_tok)
+
+
 def test_audit_chain_verification_and_tamper_detection(client, isolated_vajra_service):
     svc, _ = isolated_vajra_service
     admin_headers = get_test_auth_headers(actor="admin", roles=["admin"])

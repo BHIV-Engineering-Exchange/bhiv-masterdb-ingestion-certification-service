@@ -97,10 +97,16 @@ class HttpPraveshSSOAdapter(PraveshSSOAdapter):
                 f"Pravesh SSO rejected token with HTTP {resp.status_code}."
             )
 
-        payload = resp.json()
+        try:
+            payload = resp.json()
+        except ValueError as exc:
+            raise VajraAuthenticationError("Invalid user payload from Pravesh SSO /me.") from exc
         user = payload.get("user") if isinstance(payload, dict) else None
         if not isinstance(user, dict) or (not user.get("email") and not user.get("user_id")):
             raise VajraAuthenticationError("Invalid user payload from Pravesh SSO /me.")
+
+        if user.get("isGuest") is True:
+            raise VajraAuthenticationError("Pravesh SSO guest sessions are not permitted.")
 
         allowed_apps = user.get("allowedApps") or []
         if "vajra" not in allowed_apps:
