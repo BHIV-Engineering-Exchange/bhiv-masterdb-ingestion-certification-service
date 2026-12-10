@@ -1006,7 +1006,7 @@ def test_wallet_sso_login_http_route_and_user_sync(client, monkeypatch):
     # 2. Unconfigured PRAVESH_AUTH_API_URL / AUTH_API_URL -> fail closed 503
     monkeypatch.delenv("PRAVESH_AUTH_API_URL", raising=False)
     monkeypatch.delenv("AUTH_API_URL", raising=False)
-    unconf = client.post("/wallet/api/sso/login", cookies={"blackhole_token": "tok-1"})
+    unconf = client.post("/wallet/api/sso/login", headers={"Cookie": "blackhole_token=tok-1"})
     assert unconf.status_code == 503
 
     # 3. Fallback AUTH_API_URL is honored when PRAVESH_AUTH_API_URL is unset
@@ -1024,7 +1024,7 @@ def test_wallet_sso_login_http_route_and_user_sync(client, monkeypatch):
                     "user": {
                         "user_id": "prv-http-900",
                         "email": "sso.member@example.org",
-                        "roles": ["user"],
+                        "roles": "non-list-ignored",
                         "allowedApps": ["vajra"],
                         "isGuest": False,
                     }
@@ -1167,6 +1167,7 @@ def test_wallet_sso_login_http_route_and_user_sync(client, monkeypatch):
         assert "password_salt" not in b1["user"]
         assert b1["sso"]["provider"] == "pravesh"
         assert b1["sso"]["user_id"] == "prv-http-900"
+        assert b1["sso"]["roles"] == []
         assert b1["auth"]["issued"] is True
 
         # Second login reuses existing SSO user idempotently

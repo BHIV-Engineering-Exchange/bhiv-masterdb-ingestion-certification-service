@@ -116,10 +116,13 @@ class HttpPraveshSSOAdapter(PraveshSSOAdapter):
         if not isinstance(allowed_apps, list) or "vajra" not in allowed_apps:
             raise VajraAuthenticationError("Pravesh SSO user is not authorized for 'vajra'.")
 
+        raw_roles = user.get("roles")
+        roles = [str(r) for r in raw_roles if r is not None] if isinstance(raw_roles, list) else []
+
         return {
-            "user_id": user.get("user_id", ""),
-            "email": user.get("email", ""),
-            "roles": list(user.get("roles") or []),
+            "user_id": str(user.get("user_id") or "").strip(),
+            "email": str(user.get("email") or "").strip(),
+            "roles": roles,
             "allowedApps": list(allowed_apps),
         }
 

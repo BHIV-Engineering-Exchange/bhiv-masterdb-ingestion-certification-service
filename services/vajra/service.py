@@ -26,6 +26,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from services.vajra.models import (
+    _EMAIL_RE,
     AuditProvenanceRequest,
     PermissionOptOutRequest,
     PermissionState,
@@ -229,7 +230,7 @@ class VajraRepositoryService:
             if user is not None:
                 if user.status != UserStatus.ACTIVE.value:
                     raise VajraAuthenticationError(f"User account is {user.status}.")
-                if email_claim and "@" in email_claim:
+                if email_claim and _EMAIL_RE.match(email_claim):
                     user.email = email_claim
                 user.last_login_at = now
                 user.updated_at = now
