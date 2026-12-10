@@ -997,3 +997,106 @@ def test_pravesh_sso_rejects_non_list_allowed_apps(isolated_vajra_service):
     wallet_adapter = VajraWalletAdapter(svc, sso_adapter=adapter)
     with pytest.raises(VajraAuthenticationError):
         wallet_adapter.verify_sso_login("str-apps-token")
+
+
+def test_wallet_sso_login_http_route_and_user_sync(client, monkeypatch):
+    # 1. Missing token -> 401
+    assert client.post("/wallet/api/sso/login").status_code == 401
+
+    # 2. Unconfigured PRAVESH_AUTH_API_URL / AUTH_API_URL -> fail closed 503
+    monkeypatch.delenv("PRAVESH_AUTH_API_URL", raising=False)
+    monkeypatch.delenv("AUTH_API_URL", raising=False)
+    unconf = client.post("/wallet/api/sso/login", cookies={"blackhole_token": "tok-1"})
+    assert unconf.status_code == 503
+
+    # 3. Fallback AUTH_API_URL is honored when PRAVESH_AUTH_API_URL is unset
+    monkeypatch.setenv("AUTH_API_URL", "https://fallback-pravesh.example.test/api")
+    fallback_adapter = HttpPraveshSSOAdapter()
+    assert fallback_adapter.auth_api_url == "https://fallback-pravesh.example.test/api"
+
+    def _mock_handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/api/me"
+        cookie = request.headers.get("Cookie", "")
+        if "valid-non-guest" in cookie:
+            return httpx.Response(
+                200,
+                json={
+                    "user": {
+                        "user_id": "prv-http-900",
+                        "email": "sso.member@example.org",
+                        "roles": ["user"],
+                        "allowedApps": ["vajra"],
+                        "isGuest": False,
+                    }
+                },
+            )
+        if "guest-tok" in cookie:
+            return httpx.Response(
+                200,
+                json={
+                    "user": {
+                        "user_id": "prv-guest-900",
+                        "email": "guest.http@example.org",
+                        "roles": ["guest"],
+                        "allowedApps": ["vajra"],
+                        "isGuest": True,
+                    }
+                },
+            )
+        if "wrong-app-tok" in cookie:
+            return httpx.Response(
+                200,
+                json={
+                    "user": {
+                        "user_id": "prv-other-900",
+                        "email": "other.http@example.org",
+                        "roles": ["user"],
+                        "allowedApps": ["gurukul"],
+                        "isGuest": False,
+                    }
+                },
+            )
+        if "unreachable-tok" in cookie:
+            raise httpx.ConnectError("connection refused", request=request)
+        return httpx.Response(401, json={"error": "Not authenticated"})
+
+    prev_adapter = getattr(main.app.state, "pravesh_sso_adapter", None)
+    main.app.state.pravesh_sso_adapter = HttpPraveshSSOAdapter(
+        auth_api_url="https://pravesh.example.test/api",
+        transport=httpx.MockTransport(_mock_handler),
+    )
+    try:
+        # Guest session rejected -> 401
+        assert client.post("/wallet/api/sso/login", cookies={"blackhole_token": "guest-tok"}).status_code == 401
+        # Unauthorized app rejected -> 401
+        assert client.post("/wallet/api/sso/login", cookies={"blackhole_token": "wrong-app-tok"}).status_code == 401
+        # Invalid token rejected -> 401
+        assert client.post("/wallet/api/sso/login", json={"assertion_token": "bad-tok"}).status_code == 401
+        # Unreachable Pravesh fails closed -> 503
+        assert client.post("/wallet/api/sso/login", cookies={"blackhole_token": "unreachable-tok"}).status_code == 503
+
+        # Valid non-guest user provisions vajra.users record
+        resp1 = client.post("/wallet/api/sso/login", cookies={"blackhole_token": "valid-non-guest"})
+        assert resp1.status_code == 200, resp1.text
+        b1 = resp1.json()
+        assert b1["user"]["email"] == "sso.member@example.org"
+        assert b1["user"]["username"] == "sso_prv-http-900"
+        assert "password_hash" not in b1["user"]
+        assert "password_salt" not in b1["user"]
+        assert b1["sso"]["provider"] == "pravesh"
+        assert b1["sso"]["user_id"] == "prv-http-900"
+        assert b1["auth"]["issued"] is True
+
+        # Second login reuses existing user idempotently
+        resp2 = client.post("/wallet/api/sso/login", headers={"Authorization": "Bearer valid-non-guest"})
+        assert resp2.status_code == 200, resp2.text
+        assert resp2.json()["user"]["id"] == b1["user"]["id"]
+
+        # Production mode disables local HS256 token issuance on SSO login
+        monkeypatch.setenv("ENVIRONMENT", "production")
+        resp_prod = client.post("/wallet/api/sso/login", cookies={"blackhole_token": "valid-non-guest"})
+        assert resp_prod.status_code == 200, resp_prod.text
+        assert resp_prod.json()["auth"]["issued"] is False
+        assert resp_prod.json()["auth"]["required_auth"] == "RS256"
+    finally:
+        main.app.state.pravesh_sso_adapter = prev_adapter

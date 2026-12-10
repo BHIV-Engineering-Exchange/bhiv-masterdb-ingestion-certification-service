@@ -15,6 +15,8 @@ import base64
 from datetime import datetime, timezone
 import hashlib
 import json
+import re
+import secrets
 import threading
 from typing import Any, Dict, List, Optional, Tuple
 import uuid
@@ -203,6 +205,72 @@ class VajraRepositoryService:
                 select(VajraUser).where(VajraUser.username == username.strip())
             ).scalar_one_or_none()
             return self._user_to_dict(user) if user is not None else None
+
+    def sync_sso_user(self, claims: Dict[str, Any]) -> Dict[str, Any]:
+        """Find or provision a `vajra.users` account from verified Pravesh SSO claims."""
+        user_id_claim = str(claims.get("user_id") or "").strip()
+        email_claim = str(claims.get("email") or "").strip().lower()
+        if not user_id_claim and not email_claim:
+            raise VajraAuthenticationError("Invalid SSO claims: missing user_id and email.")
+
+        seed = user_id_claim or email_claim
+        cleaned = re.sub(r"[^a-zA-Z0-9_.\-]", "_", seed).strip("._-")
+        if cleaned:
+            derived_username = f"sso_{cleaned}"[:64]
+        else:
+            derived_username = f"sso_{hashlib.sha256(seed.encode('utf-8')).hexdigest()[:16]}"
+
+        now = utcnow()
+        with Session(self._engine) as session:
+            user = None
+            if email_claim:
+                user = session.execute(
+                    select(VajraUser)
+                    .where(VajraUser.email == email_claim)
+                    .order_by(VajraUser.created_at.asc())
+                    .limit(1)
+                ).scalars().first()
+            if user is None:
+                user = session.execute(
+                    select(VajraUser).where(VajraUser.username == derived_username)
+                ).scalar_one_or_none()
+
+            if user is not None:
+                if user.status != UserStatus.ACTIVE.value:
+                    raise VajraAuthenticationError(f"User account is {user.status}.")
+                user.last_login_at = now
+                user.updated_at = now
+                session.commit()
+            else:
+                username = derived_username
+                if session.execute(select(VajraUser).where(VajraUser.username == username)).scalar_one_or_none() is not None:
+                    username = f"sso_{hashlib.sha256(f'{user_id_claim}|{email_claim}'.encode('utf-8')).hexdigest()[:20]}"
+                pw_hash, pw_salt = hash_password(secrets.token_urlsafe(32))
+                user = VajraUser(
+                    id=new_id("usr"),
+                    username=username,
+                    email=email_claim or f"{username}@sso.vajra.local",
+                    password_hash=pw_hash,
+                    password_salt=pw_salt,
+                    status=UserStatus.ACTIVE.value,
+                    created_at=now,
+                    updated_at=now,
+                    last_login_at=now,
+                )
+                session.add(user)
+                try:
+                    session.commit()
+                except IntegrityError as exc:
+                    session.rollback()
+                    raise VajraConflictError("SSO user provisioning conflict.") from exc
+
+            wallets = session.execute(
+                select(VajraWallet).where(VajraWallet.user_id == user.id)
+            ).scalars().all()
+            return {
+                "user": self._user_to_dict(user),
+                "wallets": [self._wallet_to_dict(w) for w in wallets],
+            }
 
     def list_users(self, limit: int = 50) -> List[Dict[str, Any]]:
         with Session(self._engine) as session:

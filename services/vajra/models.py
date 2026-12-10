@@ -240,6 +240,12 @@ class WalletLoginRequest(BaseModel):
     password: str = Field(..., min_length=1, max_length=256)
 
 
+class WalletSSOLoginRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    assertion_token: Optional[str] = Field(default=None, min_length=1, max_length=8192)
+
+
 class WalletCreateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 

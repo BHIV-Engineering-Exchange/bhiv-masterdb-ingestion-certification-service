@@ -7,10 +7,16 @@ VAJRA MasterDB API surface:
 from typing import Any, Dict, Optional
 import os
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, status
 
 from auth.dependencies import get_identity, require_admin_operator
 from auth.models import ADMIN_ROLES, OPERATOR_ROLES, AuthIdentity
+from services.vajra.adapters import (
+    HttpPraveshSSOAdapter,
+    PraveshSSOAdapter,
+    VajraExternalDependencyUnavailableError,
+    VajraWalletAdapter,
+)
 from services.vajra.models import (
     AuditProvenanceRequest,
     PermissionOptOutRequest,
@@ -20,6 +26,7 @@ from services.vajra.models import (
     WalletCreateRequest,
     WalletLoginRequest,
     WalletRegisterRequest,
+    WalletSSOLoginRequest,
 )
 from services.vajra.schema import resolve_vajra_database_url
 from services.vajra.service import (
@@ -118,6 +125,31 @@ def wallet_register(body: WalletRegisterRequest, request: Request) -> Dict[str, 
     return result
 
 
+def _get_pravesh_sso_adapter(request: Request) -> PraveshSSOAdapter:
+    adapter: Optional[PraveshSSOAdapter] = getattr(request.app.state, "pravesh_sso_adapter", None)
+    if adapter is not None:
+        return adapter
+    return HttpPraveshSSOAdapter()
+
+
+def _extract_pravesh_token(request: Request, body: Optional[WalletSSOLoginRequest]) -> str:
+    for cookie_name in ("blackhole_token", "bhiv_token"):
+        cookie_val = request.cookies.get(cookie_name)
+        if cookie_val and cookie_val.strip():
+            return cookie_val.strip()
+    auth_header = request.headers.get("Authorization") or ""
+    if auth_header.lower().startswith("bearer "):
+        bearer_val = auth_header[7:].strip()
+        if bearer_val:
+            return bearer_val
+    if body is not None and body.assertion_token and body.assertion_token.strip():
+        return body.assertion_token.strip()
+    raise HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail="Missing Pravesh SSO assertion token.",
+    )
+
+
 @router.post("/wallet/api/login")
 def wallet_login(body: WalletLoginRequest, request: Request) -> Dict[str, Any]:
     svc = _get_vajra_service(request)
@@ -126,6 +158,37 @@ def wallet_login(body: WalletLoginRequest, request: Request) -> Dict[str, Any]:
     except VajraAuthenticationError as exc:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=str(exc)) from exc
 
+    result["auth"] = _issue_wallet_token(request, result["user"]["username"])
+    return result
+
+
+@router.post("/wallet/api/sso/login")
+def wallet_sso_login(
+    request: Request,
+    body: Optional[WalletSSOLoginRequest] = Body(default=None),
+) -> Dict[str, Any]:
+    """Verify a Pravesh SSO assertion (`blackhole_token`) via GET /me and sync `vajra.users`."""
+    svc = _get_vajra_service(request)
+    token = _extract_pravesh_token(request, body)
+    adapter = _get_pravesh_sso_adapter(request)
+    wallet_adapter = VajraWalletAdapter(svc, sso_adapter=adapter)
+    try:
+        claims = wallet_adapter.verify_sso_login(token)
+        result = svc.sync_sso_user(claims)
+    except VajraExternalDependencyUnavailableError as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+    except VajraAuthenticationError as exc:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=str(exc)) from exc
+    except VajraConflictError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+
+    result["sso"] = {
+        "provider": "pravesh",
+        "user_id": claims["user_id"],
+        "email": claims["email"],
+        "roles": claims["roles"],
+        "allowedApps": claims["allowedApps"],
+    }
     result["auth"] = _issue_wallet_token(request, result["user"]["username"])
     return result
 
