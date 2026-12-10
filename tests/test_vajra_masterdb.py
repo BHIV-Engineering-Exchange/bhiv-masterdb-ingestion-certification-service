@@ -858,3 +858,142 @@ def test_ready_endpoint_reports_vajra_db_health(client, monkeypatch):
     err_data = err_resp.json()
     assert err_data["status"] == "degraded"
     assert "VAJRA schema unreachable" in err_data["checks"]["vajra_db"]
+
+
+def test_audit_listing_requires_admin_operator(client, isolated_vajra_service):
+    svc, _ = isolated_vajra_service
+    admin_headers = get_test_auth_headers(actor="admin", roles=["admin"])
+    viewer_headers = get_test_auth_headers(actor="reader-1", roles=["ecosystem-reader"])
+
+    svc.record_audit_provenance(
+        AuditProvenanceRequest(
+            trace_id="tr-rbac-audit-1",
+            request_id="req-rbac-audit-1",
+            capability_id="cap-vajra",
+            dataset_id="vajra.transactions",
+            action="tx_committed",
+            actor="relay",
+            content_digest=_sample_digest("rbac-audit"),
+            record_count=1,
+            status="completed",
+        )
+    )
+
+    assert client.get("/vajra/audit").status_code == 401
+    assert client.get("/vajra/audit", headers=viewer_headers).status_code == 403
+    ok_resp = client.get("/vajra/audit", headers=admin_headers)
+    assert ok_resp.status_code == 200
+    assert len(ok_resp.json()["audit_entries"]) == 1
+
+
+def test_intelligence_requester_spoofing_rejected_even_with_grant(client):
+    admin_headers = get_test_auth_headers(actor="admin", roles=["admin"])
+    reader_headers = get_test_auth_headers(actor="reader-self", roles=["ecosystem-reader"])
+    subj = pseudonymize_subject("spoof-regression-01")
+
+    for req_actor in ("reader-self", "other-service"):
+        client.post(
+            "/vajra/permissions",
+            headers=admin_headers,
+            json={
+                "subject": subj,
+                "requester": req_actor,
+                "scope": "events:read",
+                "state": "GRANT",
+                "trace_id": f"tr-{req_actor}",
+                "evidence_ref": f"sha256:{_sample_digest(req_actor)}",
+            },
+        )
+
+    # Non-admin spoofing another requester must be rejected on both intelligence endpoints
+    assert client.get(
+        "/vajra/intelligence/permissions/status",
+        headers=reader_headers,
+        params={"subject": subj, "scope": "events:read", "requester": "other-service"},
+    ).status_code == 403
+    assert client.get(
+        "/vajra/intelligence/events",
+        headers=reader_headers,
+        params={"subject": subj, "scope": "events:read", "requester": "other-service"},
+    ).status_code == 403
+
+    # Non-admin querying own actor or omitting requester succeeds; admin can query any requester
+    assert client.get(
+        "/vajra/intelligence/permissions/status",
+        headers=reader_headers,
+        params={"subject": subj, "scope": "events:read", "requester": "reader-self"},
+    ).status_code == 200
+    admin_status = client.get(
+        "/vajra/intelligence/permissions/status",
+        headers=admin_headers,
+        params={"subject": subj, "scope": "events:read", "requester": "other-service"},
+    )
+    assert admin_status.status_code == 200
+    assert admin_status.json()["requester"] == "other-service"
+
+
+def test_cross_user_wallet_transaction_mismatch_denied(client):
+    reg_a = client.post(
+        "/wallet/api/register",
+        json={
+            "username": "tx_owner_a",
+            "email": "tx_a@example.org",
+            "password": "Password!123",
+            "public_key": "pub_ed25519_tx_a_00000001",
+        },
+    ).json()
+    reg_b = client.post(
+        "/wallet/api/register",
+        json={
+            "username": "tx_owner_b",
+            "email": "tx_b@example.org",
+            "password": "Password!123",
+            "public_key": "pub_ed25519_tx_b_00000001",
+        },
+    ).json()
+
+    headers_a = {"Authorization": f"Bearer {reg_a['auth']['access_token']}"}
+    resp = client.post(
+        "/vajra/transactions",
+        headers=headers_a,
+        json={
+            "user_id": reg_a["user"]["id"],
+            "wallet_id": reg_b["wallet"]["id"],
+            "tx_hash": "0x" + "f" * 64,
+            "type": "transfer",
+            "status": "pending",
+            "from_address": reg_b["wallet"]["address"],
+            "to_address": reg_a["wallet"]["address"],
+            "token_symbol": "VJR",
+            "amount": "5.0",
+            "fee": "0.01",
+            "nonce": 1,
+        },
+    )
+    assert resp.status_code == 403
+
+
+def test_pravesh_sso_rejects_non_list_allowed_apps(isolated_vajra_service):
+    svc, _ = isolated_vajra_service
+
+    def _mock_handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "user": {
+                    "user_id": "prv-str-apps",
+                    "email": "str@example.org",
+                    "roles": ["user"],
+                    "allowedApps": "not-vajra",
+                    "isGuest": False,
+                }
+            },
+        )
+
+    adapter = HttpPraveshSSOAdapter(
+        auth_api_url="https://pravesh.example.test/api",
+        transport=httpx.MockTransport(_mock_handler),
+    )
+    wallet_adapter = VajraWalletAdapter(svc, sso_adapter=adapter)
+    with pytest.raises(VajraAuthenticationError):
+        wallet_adapter.verify_sso_login("str-apps-token")

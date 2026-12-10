@@ -4,7 +4,7 @@ VAJRA MasterDB API surface:
   - Authenticated VAJRA CRUD/data-access endpoints (/vajra/*)
   - Read-only VAJRA Intelligence endpoints (/vajra/intelligence/*)
 """
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Optional
 import os
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
@@ -169,6 +169,8 @@ def create_vajra_wallet(
         return svc.create_wallet(body)
     except VajraNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except VajraPermissionDeniedError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
     except VajraConflictError as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     except ValueError as exc:
@@ -216,6 +218,8 @@ def create_vajra_transaction(
         return svc.create_transaction(body)
     except VajraNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except VajraPermissionDeniedError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
     except VajraConflictError as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
 
@@ -323,7 +327,7 @@ def list_vajra_audit_entries(
     request: Request,
     trace_id: Optional[str] = Query(default=None),
     limit: int = Query(default=50, ge=1, le=200),
-    identity: AuthIdentity = Depends(get_identity),
+    identity: AuthIdentity = Depends(require_admin_operator),
 ) -> Dict[str, Any]:
     svc = _get_vajra_service(request)
     return {"audit_entries": svc.list_audit_provenance(trace_id=trace_id, limit=limit)}
@@ -341,6 +345,19 @@ def verify_vajra_audit_chain(
 # ---------------------------------------------------------------------------
 # Read-Only VAJRA Intelligence APIs
 # ---------------------------------------------------------------------------
+
+def _resolve_intelligence_requester(identity: AuthIdentity, requester: Optional[str]) -> str:
+    """Bind non-admin callers to their own actor and reject requester spoofing."""
+    requested = requester.strip() if requester else ""
+    if _is_admin_or_operator(identity):
+        return requested or identity.actor
+    if requested and requested != identity.actor:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="DENY:REQUESTER_SPOOFING",
+        )
+    return identity.actor
+
 
 @router.get("/vajra/intelligence/events", response_model=VajraIntelligenceEventResponse)
 def intelligence_get_events(
@@ -372,11 +389,7 @@ def intelligence_get_events(
                 detail="Explicit 'subject' and 'scope' are required for permission verification.",
             )
     else:
-        effective_requester = (
-            (requester or identity.actor)
-            if _is_admin_or_operator(identity)
-            else identity.actor
-        )
+        effective_requester = _resolve_intelligence_requester(identity, requester)
         try:
             svc.verify_permission_or_raise(subject=subject, requester=effective_requester, scope=scope)
         except VajraPermissionDeniedError as exc:
@@ -405,7 +418,7 @@ def intelligence_permission_status(
 ) -> Dict[str, Any]:
     """Read-only permission/opt-out status retrieval (fail-closed)."""
     svc = _get_vajra_service(request)
-    effective_requester = requester or identity.actor
+    effective_requester = _resolve_intelligence_requester(identity, requester)
     return svc.get_permission_status(
         subject=subject,
         requester=effective_requester,

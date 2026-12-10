@@ -108,8 +108,8 @@ class HttpPraveshSSOAdapter(PraveshSSOAdapter):
         if user.get("isGuest") is True:
             raise VajraAuthenticationError("Pravesh SSO guest sessions are not permitted.")
 
-        allowed_apps = user.get("allowedApps") or []
-        if "vajra" not in allowed_apps:
+        allowed_apps = user.get("allowedApps")
+        if not isinstance(allowed_apps, list) or "vajra" not in allowed_apps:
             raise VajraAuthenticationError("Pravesh SSO user is not authorized for 'vajra'.")
 
         return {

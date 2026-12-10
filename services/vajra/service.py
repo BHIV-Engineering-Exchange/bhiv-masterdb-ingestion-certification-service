@@ -267,8 +267,11 @@ class VajraRepositoryService:
         with Session(self._engine) as session:
             if session.get(VajraUser, req.user_id) is None:
                 raise VajraNotFoundError(f"User '{req.user_id}' not found.")
-            if session.get(VajraWallet, req.wallet_id) is None:
+            wallet = session.get(VajraWallet, req.wallet_id)
+            if wallet is None:
                 raise VajraNotFoundError(f"Wallet '{req.wallet_id}' not found.")
+            if wallet.user_id != req.user_id:
+                raise VajraPermissionDeniedError("Wallet does not belong to the specified user.")
             tx = VajraTransaction(
                 id=new_id("tx"),
                 user_id=req.user_id,
