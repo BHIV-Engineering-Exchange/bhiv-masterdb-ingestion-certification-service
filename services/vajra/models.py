@@ -222,6 +222,8 @@ class WalletRegisterRequest(BaseModel):
         v = v.strip()
         if not _USERNAME_RE.match(v):
             raise ValueError("username must be 3-64 alphanumeric, underscore, dot, or hyphen characters.")
+        if v.lower().startswith("sso_"):
+            raise ValueError("username prefix 'sso_' is reserved for verified SSO identities.")
         return v
 
     @field_validator("email")
@@ -238,6 +240,12 @@ class WalletLoginRequest(BaseModel):
 
     username: str = Field(..., min_length=3, max_length=64)
     password: str = Field(..., min_length=1, max_length=256)
+
+
+class WalletSSOLoginRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    assertion_token: Optional[str] = Field(default=None, min_length=1, max_length=8192)
 
 
 class WalletCreateRequest(BaseModel):

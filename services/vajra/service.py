@@ -15,6 +15,8 @@ import base64
 from datetime import datetime, timezone
 import hashlib
 import json
+import re
+import secrets
 import threading
 from typing import Any, Dict, List, Optional, Tuple
 import uuid
@@ -24,6 +26,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from services.vajra.models import (
+    _EMAIL_RE,
     AuditProvenanceRequest,
     PermissionOptOutRequest,
     PermissionState,
@@ -204,6 +207,62 @@ class VajraRepositoryService:
             ).scalar_one_or_none()
             return self._user_to_dict(user) if user is not None else None
 
+    @staticmethod
+    def _derive_sso_username(provider: str, provider_subject: str) -> str:
+        digest = hashlib.sha256(f"{provider}:{provider_subject}".encode("utf-8")).hexdigest()[:12]
+        cleaned = re.sub(r"[^a-zA-Z0-9_.\-]", "_", provider_subject).strip("._-")[:32]
+        return f"sso_{cleaned}_{digest}" if cleaned else f"sso_{digest}"
+
+    def sync_sso_user(self, claims: Dict[str, Any]) -> Dict[str, Any]:
+        """Find or provision a `vajra.users` account strictly by immutable Pravesh `user_id`."""
+        user_id_claim = str(claims.get("user_id") or "").strip()
+        email_claim = str(claims.get("email") or "").strip().lower()
+        if not user_id_claim:
+            raise VajraAuthenticationError("Pravesh SSO payload is missing immutable user_id.")
+
+        derived_username = self._derive_sso_username("pravesh", user_id_claim)
+        now = utcnow()
+        with Session(self._engine) as session:
+            user = session.execute(
+                select(VajraUser).where(VajraUser.username == derived_username)
+            ).scalar_one_or_none()
+
+            if user is not None:
+                if user.status != UserStatus.ACTIVE.value:
+                    raise VajraAuthenticationError(f"User account is {user.status}.")
+                if email_claim and _EMAIL_RE.match(email_claim):
+                    user.email = email_claim
+                user.last_login_at = now
+                user.updated_at = now
+                session.commit()
+            else:
+                pw_hash, pw_salt = hash_password(secrets.token_urlsafe(32))
+                user = VajraUser(
+                    id=new_id("usr"),
+                    username=derived_username,
+                    email=email_claim or f"{derived_username}@sso.vajra.local",
+                    password_hash=pw_hash,
+                    password_salt=pw_salt,
+                    status=UserStatus.ACTIVE.value,
+                    created_at=now,
+                    updated_at=now,
+                    last_login_at=now,
+                )
+                session.add(user)
+                try:
+                    session.commit()
+                except IntegrityError as exc:
+                    session.rollback()
+                    raise VajraConflictError("SSO user provisioning conflict.") from exc
+
+            wallets = session.execute(
+                select(VajraWallet).where(VajraWallet.user_id == user.id)
+            ).scalars().all()
+            return {
+                "user": self._user_to_dict(user),
+                "wallets": [self._wallet_to_dict(w) for w in wallets],
+            }
+
     def list_users(self, limit: int = 50) -> List[Dict[str, Any]]:
         with Session(self._engine) as session:
             rows = session.execute(
@@ -267,8 +326,11 @@ class VajraRepositoryService:
         with Session(self._engine) as session:
             if session.get(VajraUser, req.user_id) is None:
                 raise VajraNotFoundError(f"User '{req.user_id}' not found.")
-            if session.get(VajraWallet, req.wallet_id) is None:
+            wallet = session.get(VajraWallet, req.wallet_id)
+            if wallet is None:
                 raise VajraNotFoundError(f"Wallet '{req.wallet_id}' not found.")
+            if wallet.user_id != req.user_id:
+                raise VajraPermissionDeniedError("Wallet does not belong to the specified user.")
             tx = VajraTransaction(
                 id=new_id("tx"),
                 user_id=req.user_id,

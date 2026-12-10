@@ -858,3 +858,337 @@ def test_ready_endpoint_reports_vajra_db_health(client, monkeypatch):
     err_data = err_resp.json()
     assert err_data["status"] == "degraded"
     assert "VAJRA schema unreachable" in err_data["checks"]["vajra_db"]
+
+
+def test_audit_listing_requires_admin_operator(client, isolated_vajra_service):
+    svc, _ = isolated_vajra_service
+    admin_headers = get_test_auth_headers(actor="admin", roles=["admin"])
+    viewer_headers = get_test_auth_headers(actor="reader-1", roles=["ecosystem-reader"])
+
+    svc.record_audit_provenance(
+        AuditProvenanceRequest(
+            trace_id="tr-rbac-audit-1",
+            request_id="req-rbac-audit-1",
+            capability_id="cap-vajra",
+            dataset_id="vajra.transactions",
+            action="tx_committed",
+            actor="relay",
+            content_digest=_sample_digest("rbac-audit"),
+            record_count=1,
+            status="completed",
+        )
+    )
+
+    assert client.get("/vajra/audit").status_code == 401
+    assert client.get("/vajra/audit", headers=viewer_headers).status_code == 403
+    ok_resp = client.get("/vajra/audit", headers=admin_headers)
+    assert ok_resp.status_code == 200
+    assert len(ok_resp.json()["audit_entries"]) == 1
+
+
+def test_intelligence_requester_spoofing_rejected_even_with_grant(client):
+    admin_headers = get_test_auth_headers(actor="admin", roles=["admin"])
+    reader_headers = get_test_auth_headers(actor="reader-self", roles=["ecosystem-reader"])
+    subj = pseudonymize_subject("spoof-regression-01")
+
+    for req_actor in ("reader-self", "other-service"):
+        client.post(
+            "/vajra/permissions",
+            headers=admin_headers,
+            json={
+                "subject": subj,
+                "requester": req_actor,
+                "scope": "events:read",
+                "state": "GRANT",
+                "trace_id": f"tr-{req_actor}",
+                "evidence_ref": f"sha256:{_sample_digest(req_actor)}",
+            },
+        )
+
+    # Non-admin spoofing another requester must be rejected on both intelligence endpoints
+    assert client.get(
+        "/vajra/intelligence/permissions/status",
+        headers=reader_headers,
+        params={"subject": subj, "scope": "events:read", "requester": "other-service"},
+    ).status_code == 403
+    assert client.get(
+        "/vajra/intelligence/events",
+        headers=reader_headers,
+        params={"subject": subj, "scope": "events:read", "requester": "other-service"},
+    ).status_code == 403
+
+    # Non-admin querying own actor or omitting requester succeeds; admin can query any requester
+    assert client.get(
+        "/vajra/intelligence/permissions/status",
+        headers=reader_headers,
+        params={"subject": subj, "scope": "events:read", "requester": "reader-self"},
+    ).status_code == 200
+    admin_status = client.get(
+        "/vajra/intelligence/permissions/status",
+        headers=admin_headers,
+        params={"subject": subj, "scope": "events:read", "requester": "other-service"},
+    )
+    assert admin_status.status_code == 200
+    assert admin_status.json()["requester"] == "other-service"
+
+
+def test_cross_user_wallet_transaction_mismatch_denied(client):
+    reg_a = client.post(
+        "/wallet/api/register",
+        json={
+            "username": "tx_owner_a",
+            "email": "tx_a@example.org",
+            "password": "Password!123",
+            "public_key": "pub_ed25519_tx_a_00000001",
+        },
+    ).json()
+    reg_b = client.post(
+        "/wallet/api/register",
+        json={
+            "username": "tx_owner_b",
+            "email": "tx_b@example.org",
+            "password": "Password!123",
+            "public_key": "pub_ed25519_tx_b_00000001",
+        },
+    ).json()
+
+    headers_a = {"Authorization": f"Bearer {reg_a['auth']['access_token']}"}
+    resp = client.post(
+        "/vajra/transactions",
+        headers=headers_a,
+        json={
+            "user_id": reg_a["user"]["id"],
+            "wallet_id": reg_b["wallet"]["id"],
+            "tx_hash": "0x" + "f" * 64,
+            "type": "transfer",
+            "status": "pending",
+            "from_address": reg_b["wallet"]["address"],
+            "to_address": reg_a["wallet"]["address"],
+            "token_symbol": "VJR",
+            "amount": "5.0",
+            "fee": "0.01",
+            "nonce": 1,
+        },
+    )
+    assert resp.status_code == 403
+
+
+def test_pravesh_sso_rejects_non_list_allowed_apps(isolated_vajra_service):
+    svc, _ = isolated_vajra_service
+
+    def _mock_handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "user": {
+                    "user_id": "prv-str-apps",
+                    "email": "str@example.org",
+                    "roles": ["user"],
+                    "allowedApps": "not-vajra",
+                    "isGuest": False,
+                }
+            },
+        )
+
+    adapter = HttpPraveshSSOAdapter(
+        auth_api_url="https://pravesh.example.test/api",
+        transport=httpx.MockTransport(_mock_handler),
+    )
+    wallet_adapter = VajraWalletAdapter(svc, sso_adapter=adapter)
+    with pytest.raises(VajraAuthenticationError):
+        wallet_adapter.verify_sso_login("str-apps-token")
+
+
+def test_wallet_sso_login_http_route_and_user_sync(client, monkeypatch):
+    # 1. Missing token -> 401
+    assert client.post("/wallet/api/sso/login").status_code == 401
+
+    # 2. Unconfigured PRAVESH_AUTH_API_URL / AUTH_API_URL -> fail closed 503
+    monkeypatch.delenv("PRAVESH_AUTH_API_URL", raising=False)
+    monkeypatch.delenv("AUTH_API_URL", raising=False)
+    unconf = client.post("/wallet/api/sso/login", headers={"Cookie": "blackhole_token=tok-1"})
+    assert unconf.status_code == 503
+
+    # 3. Fallback AUTH_API_URL is honored when PRAVESH_AUTH_API_URL is unset
+    monkeypatch.setenv("AUTH_API_URL", "https://fallback-pravesh.example.test/api")
+    fallback_adapter = HttpPraveshSSOAdapter()
+    assert fallback_adapter.auth_api_url == "https://fallback-pravesh.example.test/api"
+
+    def _mock_handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/api/me"
+        cookie = request.headers.get("Cookie", "")
+        if "valid-non-guest" in cookie:
+            return httpx.Response(
+                200,
+                json={
+                    "user": {
+                        "user_id": "prv-http-900",
+                        "email": "sso.member@example.org",
+                        "roles": "non-list-ignored",
+                        "allowedApps": ["vajra"],
+                        "isGuest": False,
+                    }
+                },
+            )
+        if "guest-tok" in cookie:
+            return httpx.Response(
+                200,
+                json={
+                    "user": {
+                        "user_id": "prv-guest-900",
+                        "email": "guest.http@example.org",
+                        "roles": ["guest"],
+                        "allowedApps": ["vajra"],
+                        "isGuest": True,
+                    }
+                },
+            )
+        if "guest-str-tok" in cookie:
+            return httpx.Response(
+                200,
+                json={
+                    "user": {
+                        "user_id": "prv-guest-str",
+                        "email": "guest.str@example.org",
+                        "roles": ["guest"],
+                        "allowedApps": ["vajra"],
+                        "isGuest": "true",
+                    }
+                },
+            )
+        if "wrong-app-tok" in cookie:
+            return httpx.Response(
+                200,
+                json={
+                    "user": {
+                        "user_id": "prv-other-900",
+                        "email": "other.http@example.org",
+                        "roles": ["user"],
+                        "allowedApps": ["gurukul"],
+                        "isGuest": False,
+                    }
+                },
+            )
+        if "missing-uid-tok" in cookie:
+            return httpx.Response(
+                200,
+                json={
+                    "user": {
+                        "email": "no.uid@example.org",
+                        "roles": ["user"],
+                        "allowedApps": ["vajra"],
+                        "isGuest": False,
+                    }
+                },
+            )
+        if "punct-a-tok" in cookie:
+            return httpx.Response(
+                200,
+                json={
+                    "user": {
+                        "user_id": "prv/1",
+                        "email": "punct@example.org",
+                        "roles": ["user"],
+                        "allowedApps": ["vajra"],
+                        "isGuest": False,
+                    }
+                },
+            )
+        if "punct-b-tok" in cookie:
+            return httpx.Response(
+                200,
+                json={
+                    "user": {
+                        "user_id": "prv:1",
+                        "email": "punct@example.org",
+                        "roles": ["user"],
+                        "allowedApps": ["vajra"],
+                        "isGuest": False,
+                    }
+                },
+            )
+        if "unreachable-tok" in cookie:
+            raise httpx.ConnectError("connection refused", request=request)
+        return httpx.Response(401, json={"error": "Not authenticated"})
+
+    prev_adapter = getattr(main.app.state, "pravesh_sso_adapter", None)
+    main.app.state.pravesh_sso_adapter = HttpPraveshSSOAdapter(
+        auth_api_url="https://pravesh.example.test/api",
+        transport=httpx.MockTransport(_mock_handler),
+    )
+    try:
+        # Local registration cannot pre-claim reserved sso_ username namespace
+        reserved_reg = client.post(
+            "/wallet/api/register",
+            json={
+                "username": "sso_prv-http-900",
+                "email": "attacker@example.org",
+                "password": "Password!123",
+                "public_key": "pub_ed25519_reserved_00001",
+            },
+        )
+        assert reserved_reg.status_code == 422
+
+        # Existing local account with matching unverified email must NOT be linked by email
+        local_reg = client.post(
+            "/wallet/api/register",
+            json={
+                "username": "local_email_owner",
+                "email": "sso.member@example.org",
+                "password": "Password!123",
+                "public_key": "pub_ed25519_local_owner_01",
+            },
+        )
+        assert local_reg.status_code == 201
+        local_user_id = local_reg.json()["user"]["id"]
+
+        # Guest session (boolean and stringified) rejected -> 401
+        assert client.post("/wallet/api/sso/login", headers={"Cookie": "blackhole_token=guest-tok"}).status_code == 401
+        assert client.post("/wallet/api/sso/login", headers={"Cookie": "blackhole_token=guest-str-tok"}).status_code == 401
+        # Control characters in assertion_token rejected -> 401 (never 503 header-injection error)
+        assert client.post("/wallet/api/sso/login", json={"assertion_token": "bad\r\nX-Inject: 1"}).status_code == 401
+        # Unauthorized app rejected -> 401
+        assert client.post("/wallet/api/sso/login", headers={"Cookie": "blackhole_token=wrong-app-tok"}).status_code == 401
+        # Missing immutable user_id rejected -> 401
+        assert client.post("/wallet/api/sso/login", headers={"Cookie": "blackhole_token=missing-uid-tok"}).status_code == 401
+        # Invalid token rejected -> 401
+        assert client.post("/wallet/api/sso/login", json={"assertion_token": "bad-tok"}).status_code == 401
+        # Unreachable Pravesh fails closed -> 503
+        assert client.post("/wallet/api/sso/login", headers={"Cookie": "blackhole_token=unreachable-tok"}).status_code == 503
+
+        # Valid non-guest user provisions isolated vajra.users record (never linking local_email_owner)
+        resp1 = client.post("/wallet/api/sso/login", headers={"Cookie": "blackhole_token=valid-non-guest"})
+        assert resp1.status_code == 200, resp1.text
+        b1 = resp1.json()
+        assert b1["user"]["id"] != local_user_id
+        assert b1["user"]["email"] == "sso.member@example.org"
+        assert b1["user"]["username"].startswith("sso_prv-http-900_")
+        assert "password_hash" not in b1["user"]
+        assert "password_salt" not in b1["user"]
+        assert b1["sso"]["provider"] == "pravesh"
+        assert b1["sso"]["user_id"] == "prv-http-900"
+        assert b1["sso"]["roles"] == []
+        assert b1["auth"]["issued"] is True
+
+        # Second login reuses existing SSO user idempotently
+        resp2 = client.post("/wallet/api/sso/login", headers={"Authorization": "Bearer valid-non-guest"})
+        assert resp2.status_code == 200, resp2.text
+        assert resp2.json()["user"]["id"] == b1["user"]["id"]
+
+        # Distinct immutable user_ids differing only in punctuation stay isolated
+        pa = client.post("/wallet/api/sso/login", headers={"Cookie": "blackhole_token=punct-a-tok"})
+        pb = client.post("/wallet/api/sso/login", headers={"Cookie": "blackhole_token=punct-b-tok"})
+        assert pa.status_code == 200 and pb.status_code == 200
+        assert pa.json()["user"]["id"] != pb.json()["user"]["id"]
+        assert pa.json()["user"]["username"] != pb.json()["user"]["username"]
+
+        # Production mode disables local HS256 token issuance across SSO login and /auth/token
+        monkeypatch.setenv("ENVIRONMENT", "production")
+        resp_prod = client.post("/wallet/api/sso/login", headers={"Cookie": "blackhole_token=valid-non-guest"})
+        assert resp_prod.status_code == 200, resp_prod.text
+        assert resp_prod.json()["auth"]["issued"] is False
+        assert resp_prod.json()["auth"]["required_auth"] == "RS256"
+        auth_tok_prod = client.post("/auth/token", json={"actor": "admin", "password": "any"})
+        assert auth_tok_prod.status_code == 403
+    finally:
+        main.app.state.pravesh_sso_adapter = prev_adapter
