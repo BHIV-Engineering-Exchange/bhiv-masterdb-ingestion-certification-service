@@ -1056,6 +1056,44 @@ def test_wallet_sso_login_http_route_and_user_sync(client, monkeypatch):
                     }
                 },
             )
+        if "missing-uid-tok" in cookie:
+            return httpx.Response(
+                200,
+                json={
+                    "user": {
+                        "email": "no.uid@example.org",
+                        "roles": ["user"],
+                        "allowedApps": ["vajra"],
+                        "isGuest": False,
+                    }
+                },
+            )
+        if "punct-a-tok" in cookie:
+            return httpx.Response(
+                200,
+                json={
+                    "user": {
+                        "user_id": "prv/1",
+                        "email": "punct@example.org",
+                        "roles": ["user"],
+                        "allowedApps": ["vajra"],
+                        "isGuest": False,
+                    }
+                },
+            )
+        if "punct-b-tok" in cookie:
+            return httpx.Response(
+                200,
+                json={
+                    "user": {
+                        "user_id": "prv:1",
+                        "email": "punct@example.org",
+                        "roles": ["user"],
+                        "allowedApps": ["vajra"],
+                        "isGuest": False,
+                    }
+                },
+            )
         if "unreachable-tok" in cookie:
             raise httpx.ConnectError("connection refused", request=request)
         return httpx.Response(401, json={"error": "Not authenticated"})
@@ -1066,37 +1104,74 @@ def test_wallet_sso_login_http_route_and_user_sync(client, monkeypatch):
         transport=httpx.MockTransport(_mock_handler),
     )
     try:
+        # Local registration cannot pre-claim reserved sso_ username namespace
+        reserved_reg = client.post(
+            "/wallet/api/register",
+            json={
+                "username": "sso_prv-http-900",
+                "email": "attacker@example.org",
+                "password": "Password!123",
+                "public_key": "pub_ed25519_reserved_00001",
+            },
+        )
+        assert reserved_reg.status_code == 422
+
+        # Existing local account with matching unverified email must NOT be linked by email
+        local_reg = client.post(
+            "/wallet/api/register",
+            json={
+                "username": "local_email_owner",
+                "email": "sso.member@example.org",
+                "password": "Password!123",
+                "public_key": "pub_ed25519_local_owner_01",
+            },
+        )
+        assert local_reg.status_code == 201
+        local_user_id = local_reg.json()["user"]["id"]
+
         # Guest session rejected -> 401
-        assert client.post("/wallet/api/sso/login", cookies={"blackhole_token": "guest-tok"}).status_code == 401
+        assert client.post("/wallet/api/sso/login", headers={"Cookie": "blackhole_token=guest-tok"}).status_code == 401
         # Unauthorized app rejected -> 401
-        assert client.post("/wallet/api/sso/login", cookies={"blackhole_token": "wrong-app-tok"}).status_code == 401
+        assert client.post("/wallet/api/sso/login", headers={"Cookie": "blackhole_token=wrong-app-tok"}).status_code == 401
+        # Missing immutable user_id rejected -> 401
+        assert client.post("/wallet/api/sso/login", headers={"Cookie": "blackhole_token=missing-uid-tok"}).status_code == 401
         # Invalid token rejected -> 401
         assert client.post("/wallet/api/sso/login", json={"assertion_token": "bad-tok"}).status_code == 401
         # Unreachable Pravesh fails closed -> 503
-        assert client.post("/wallet/api/sso/login", cookies={"blackhole_token": "unreachable-tok"}).status_code == 503
+        assert client.post("/wallet/api/sso/login", headers={"Cookie": "blackhole_token=unreachable-tok"}).status_code == 503
 
-        # Valid non-guest user provisions vajra.users record
-        resp1 = client.post("/wallet/api/sso/login", cookies={"blackhole_token": "valid-non-guest"})
+        # Valid non-guest user provisions isolated vajra.users record (never linking local_email_owner)
+        resp1 = client.post("/wallet/api/sso/login", headers={"Cookie": "blackhole_token=valid-non-guest"})
         assert resp1.status_code == 200, resp1.text
         b1 = resp1.json()
+        assert b1["user"]["id"] != local_user_id
         assert b1["user"]["email"] == "sso.member@example.org"
-        assert b1["user"]["username"] == "sso_prv-http-900"
+        assert b1["user"]["username"].startswith("sso_prv-http-900_")
         assert "password_hash" not in b1["user"]
         assert "password_salt" not in b1["user"]
         assert b1["sso"]["provider"] == "pravesh"
         assert b1["sso"]["user_id"] == "prv-http-900"
         assert b1["auth"]["issued"] is True
 
-        # Second login reuses existing user idempotently
+        # Second login reuses existing SSO user idempotently
         resp2 = client.post("/wallet/api/sso/login", headers={"Authorization": "Bearer valid-non-guest"})
         assert resp2.status_code == 200, resp2.text
         assert resp2.json()["user"]["id"] == b1["user"]["id"]
 
-        # Production mode disables local HS256 token issuance on SSO login
+        # Distinct immutable user_ids differing only in punctuation stay isolated
+        pa = client.post("/wallet/api/sso/login", headers={"Cookie": "blackhole_token=punct-a-tok"})
+        pb = client.post("/wallet/api/sso/login", headers={"Cookie": "blackhole_token=punct-b-tok"})
+        assert pa.status_code == 200 and pb.status_code == 200
+        assert pa.json()["user"]["id"] != pb.json()["user"]["id"]
+        assert pa.json()["user"]["username"] != pb.json()["user"]["username"]
+
+        # Production mode disables local HS256 token issuance across SSO login and /auth/token
         monkeypatch.setenv("ENVIRONMENT", "production")
-        resp_prod = client.post("/wallet/api/sso/login", cookies={"blackhole_token": "valid-non-guest"})
+        resp_prod = client.post("/wallet/api/sso/login", headers={"Cookie": "blackhole_token=valid-non-guest"})
         assert resp_prod.status_code == 200, resp_prod.text
         assert resp_prod.json()["auth"]["issued"] is False
         assert resp_prod.json()["auth"]["required_auth"] == "RS256"
+        auth_tok_prod = client.post("/auth/token", json={"actor": "admin", "password": "any"})
+        assert auth_tok_prod.status_code == 403
     finally:
         main.app.state.pravesh_sso_adapter = prev_adapter
