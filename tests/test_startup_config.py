@@ -96,3 +96,24 @@ def test_summarize_produces_readable_multiline_string(monkeypatch):
     summary = summarize_for_startup_log(report)
     assert "Configuration at startup:" in summary
     assert "AUTH_JWT_SECRET" in summary
+
+
+def test_reports_tantra_and_pravesh_presence_without_leaking_keys(monkeypatch):
+    _clear_all(monkeypatch)
+    monkeypatch.setenv("ENVIRONMENT", "production")
+    monkeypatch.setenv("JWT_ALGORITHM", "RS256")
+    monkeypatch.setenv("AUTH_JWT_PUBLIC_KEY", "-----BEGIN PUBLIC KEY-----\nSECRET_KEY_MATERIAL\n-----END PUBLIC KEY-----")
+    monkeypatch.setenv("AUTH_ISSUER", "tantra-sarathi")
+    monkeypatch.setenv("AUTH_JWT_AUDIENCE", "masterdb")
+    monkeypatch.setenv("AUTH_ENTITLED_APPS_TANTRA_SARATHI_READER", "TANTRA")
+    monkeypatch.setenv("PRAVESH_AUTH_API_URL", "https://pravesh.blackholeinfiverse.com/api")
+
+    report = validate_configuration()
+    assert report["ENVIRONMENT"]["is_production"] is True
+    assert report["JWT_ALGORITHM"]["algorithm"] == "RS256"
+    assert report["AUTH_JWT_PUBLIC_KEY"]["set"] is True
+    assert report["AUTH_ISSUER"]["set"] is True
+    assert report["AUTH_JWT_AUDIENCE"]["set"] is True
+    assert report["AUTH_ENTITLED_APPS_TANTRA_SARATHI_READER"]["set"] is True
+    assert report["PRAVESH_AUTH_API_URL"]["format"] == "set_and_well_formed"
+    assert "SECRET_KEY_MATERIAL" not in str(report)

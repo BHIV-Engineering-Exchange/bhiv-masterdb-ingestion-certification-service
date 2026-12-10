@@ -229,6 +229,8 @@ class VajraRepositoryService:
             if user is not None:
                 if user.status != UserStatus.ACTIVE.value:
                     raise VajraAuthenticationError(f"User account is {user.status}.")
+                if email_claim and "@" in email_claim:
+                    user.email = email_claim
                 user.last_login_at = now
                 user.updated_at = now
                 session.commit()

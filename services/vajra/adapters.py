@@ -76,6 +76,9 @@ class HttpPraveshSSOAdapter(PraveshSSOAdapter):
             )
         if not assertion_token or not assertion_token.strip():
             raise VajraAuthenticationError("Missing Pravesh SSO assertion token.")
+        cleaned_token = assertion_token.strip()
+        if any(ch in cleaned_token for ch in ("\r", "\n", "\x00")):
+            raise VajraAuthenticationError("Invalid Pravesh SSO assertion token.")
 
         me_url = f"{self.auth_api_url}/me"
         try:
@@ -83,7 +86,7 @@ class HttpPraveshSSOAdapter(PraveshSSOAdapter):
                 resp = client.get(
                     me_url,
                     headers={
-                        "Cookie": f"blackhole_token={assertion_token.strip()}",
+                        "Cookie": f"blackhole_token={cleaned_token}",
                         "Accept": "application/json",
                     },
                 )
@@ -105,7 +108,8 @@ class HttpPraveshSSOAdapter(PraveshSSOAdapter):
         if not isinstance(user, dict) or (not user.get("email") and not user.get("user_id")):
             raise VajraAuthenticationError("Invalid user payload from Pravesh SSO /me.")
 
-        if user.get("isGuest") is True:
+        raw_guest = user.get("isGuest")
+        if raw_guest is True or (isinstance(raw_guest, str) and raw_guest.strip().lower() == "true"):
             raise VajraAuthenticationError("Pravesh SSO guest sessions are not permitted.")
 
         allowed_apps = user.get("allowedApps")

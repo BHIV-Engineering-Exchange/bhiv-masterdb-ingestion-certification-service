@@ -1043,6 +1043,19 @@ def test_wallet_sso_login_http_route_and_user_sync(client, monkeypatch):
                     }
                 },
             )
+        if "guest-str-tok" in cookie:
+            return httpx.Response(
+                200,
+                json={
+                    "user": {
+                        "user_id": "prv-guest-str",
+                        "email": "guest.str@example.org",
+                        "roles": ["guest"],
+                        "allowedApps": ["vajra"],
+                        "isGuest": "true",
+                    }
+                },
+            )
         if "wrong-app-tok" in cookie:
             return httpx.Response(
                 200,
@@ -1129,8 +1142,11 @@ def test_wallet_sso_login_http_route_and_user_sync(client, monkeypatch):
         assert local_reg.status_code == 201
         local_user_id = local_reg.json()["user"]["id"]
 
-        # Guest session rejected -> 401
+        # Guest session (boolean and stringified) rejected -> 401
         assert client.post("/wallet/api/sso/login", headers={"Cookie": "blackhole_token=guest-tok"}).status_code == 401
+        assert client.post("/wallet/api/sso/login", headers={"Cookie": "blackhole_token=guest-str-tok"}).status_code == 401
+        # Control characters in assertion_token rejected -> 401 (never 503 header-injection error)
+        assert client.post("/wallet/api/sso/login", json={"assertion_token": "bad\r\nX-Inject: 1"}).status_code == 401
         # Unauthorized app rejected -> 401
         assert client.post("/wallet/api/sso/login", headers={"Cookie": "blackhole_token=wrong-app-tok"}).status_code == 401
         # Missing immutable user_id rejected -> 401
