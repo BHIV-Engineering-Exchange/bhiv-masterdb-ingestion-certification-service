@@ -11,6 +11,14 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 PublicKeyInput = Union[str, rsa.RSAPublicKey]
 
 
+def normalize_rsa_public_key_text(value: str) -> str:
+    """Strip whitespace, matching outer quotes, and escaped newlines from env key text."""
+    configured = value.strip()
+    if len(configured) >= 2 and configured[0] == configured[-1] and configured[0] in ('"', "'"):
+        configured = configured[1:-1].strip()
+    return configured.replace("\\n", "\n").strip()
+
+
 def load_rsa_public_key(value: PublicKeyInput) -> rsa.RSAPublicKey:
     """Load an RSA public key from PEM or a base64 DER SubjectPublicKeyInfo value."""
     if isinstance(value, rsa.RSAPublicKey):
@@ -18,7 +26,9 @@ def load_rsa_public_key(value: PublicKeyInput) -> rsa.RSAPublicKey:
     elif not isinstance(value, str) or not value.strip():
         raise ValueError("RSA public key is empty.")
     else:
-        configured = value.replace("\\n", "\n").strip()
+        configured = normalize_rsa_public_key_text(value)
+        if not configured:
+            raise ValueError("RSA public key is empty.")
         try:
             key = serialization.load_pem_public_key(configured.encode("utf-8"))
         except ValueError:
