@@ -43,7 +43,8 @@ def _generate_rsa_keypair() -> tuple[str, str]:
 def _sign_rs256_jwt(
     private_key_pem: str,
     *,
-    sub: str = "tantra-sarathi-reader",
+    sub: object = "tantra-sarathi-reader",
+    include_sub: bool = True,
     iss: str = "tantra-sarathi",
     aud: str = "masterdb",
     roles: object = None,
@@ -54,13 +55,14 @@ def _sign_rs256_jwt(
 ) -> str:
     now = datetime.now(timezone.utc)
     payload: dict[str, object] = {
-        "sub": sub,
         "iss": iss,
         "aud": aud,
         "exp": int((now + timedelta(seconds=exp_offset_seconds)).timestamp()),
         "iat": int((now + timedelta(seconds=iat_offset_seconds)).timestamp()),
         "jti": jti or f"jti-{uuid.uuid4().hex}",
     }
+    if include_sub:
+        payload["sub"] = sub
     if include_roles:
         payload["roles"] = ["ecosystem-reader"] if roles is None else roles
     return jwt.encode(payload, private_key_pem, algorithm="RS256")
@@ -258,10 +260,17 @@ def test_rs256_rejects_missing_empty_or_unauthorized_roles(rs256_env):
     client = rs256_env["client"]
 
     missing_roles_token = _sign_rs256_jwt(rs256_env["priv_pem"], include_roles=False)
-    assert client.get("/tantra/capabilities", headers={"Authorization": f"Bearer {missing_roles_token}"}).status_code == 401
+    assert (
+        client.get(
+            "/tantra/capabilities",
+            headers={"Authorization": f"Bearer {missing_roles_token}"},
+        ).status_code == 401
+    )
 
     empty_roles_token = _sign_rs256_jwt(rs256_env["priv_pem"], roles=[])
-    assert client.get("/tantra/capabilities", headers={"Authorization": f"Bearer {empty_roles_token}"}).status_code == 401
+    assert (
+        client.get("/tantra/capabilities", headers={"Authorization": f"Bearer {empty_roles_token}"}).status_code == 401
+    )
 
     unpermitted_role_token = _sign_rs256_jwt(rs256_env["priv_pem"], roles=["unprivileged-role"])
     access_resp = client.post(
@@ -311,3 +320,242 @@ def test_rejects_unsupported_signing_algorithms(rs256_env):
     # Unsupported algorithm HS384 must be rejected
     hs384_token = jwt.encode(base_payload, "test-only-hs384-secret-value-48chars-long-enough!", algorithm="HS384")
     assert client.get("/tantra/capabilities", headers={"Authorization": f"Bearer {hs384_token}"}).status_code == 401
+
+    # Unsigned alg=none JWT must be rejected
+    none_token = jwt.encode(base_payload, key=None, algorithm="none")
+    assert client.get("/tantra/capabilities", headers={"Authorization": f"Bearer {none_token}"}).status_code == 401
+
+
+def test_rs256_rejects_missing_empty_or_unentitled_subject(rs256_env):
+    client = rs256_env["client"]
+    priv_pem = rs256_env["priv_pem"]
+
+    for bad_sub_token in (
+        _sign_rs256_jwt(priv_pem, include_sub=False),
+        _sign_rs256_jwt(priv_pem, sub=""),
+        _sign_rs256_jwt(priv_pem, sub="   "),
+        _sign_rs256_jwt(priv_pem, sub=12345),
+    ):
+        resp = client.get("/tantra/capabilities", headers={"Authorization": f"Bearer {bad_sub_token}"})
+        assert resp.status_code == 401
+
+    # Valid RS256 signature & claims, but wrong sub lacks AUTH_ENTITLED_APPS_<SUB>=TANTRA
+    wrong_sub_token = _sign_rs256_jwt(priv_pem, sub="other-sarathi-reader")
+    access_resp = client.post(
+        "/tantra/access/request",
+        headers={"Authorization": f"Bearer {wrong_sub_token}"},
+        json={
+            "application_id": "TANTRA",
+            "capability_id": "cap-mangrove-monitoring",
+            "purpose": "environmental_monitoring",
+        },
+    )
+    assert access_resp.status_code == 403
+
+
+def test_rs256_rejects_missing_or_empty_entitlement_env_for_tantra_reader(rs256_env, monkeypatch):
+    client = rs256_env["client"]
+    token = _sign_rs256_jwt(rs256_env["priv_pem"])
+    headers = {"Authorization": f"Bearer {token}"}
+    body = {
+        "application_id": "TANTRA",
+        "capability_id": "cap-mangrove-monitoring",
+        "purpose": "environmental_monitoring",
+    }
+
+    monkeypatch.delenv("AUTH_ENTITLED_APPS_TANTRA_SARATHI_READER", raising=False)
+    assert client.post("/tantra/access/request", headers=headers, json=body).status_code == 403
+
+    monkeypatch.setenv("AUTH_ENTITLED_APPS_TANTRA_SARATHI_READER", "")
+    assert client.post("/tantra/access/request", headers=headers, json=body).status_code == 403
+
+
+def test_rs256_tantra_retrieve_fails_closed_on_invalid_or_cross_actor_grant(rs256_env):
+    client = rs256_env["client"]
+    priv_pem = rs256_env["priv_pem"]
+    reader_headers = {"Authorization": f"Bearer {_sign_rs256_jwt(priv_pem)}"}
+
+    # Missing grant credentials -> 403
+    no_grant_resp = client.post(
+        "/tantra/capabilities/cap-mangrove-monitoring/retrieve",
+        headers=reader_headers,
+        json={"application_id": "TANTRA", "query_params": {"region": "sundarbans"}},
+    )
+    assert no_grant_resp.status_code == 403
+
+    # Obtain valid grant for tantra-sarathi-reader
+    access_resp = client.post(
+        "/tantra/access/request",
+        headers=reader_headers,
+        json={
+            "application_id": "TANTRA",
+            "capability_id": "cap-mangrove-monitoring",
+            "purpose": "environmental_monitoring",
+        },
+    )
+    assert access_resp.status_code == 200, access_resp.text
+    grant = access_resp.json()
+
+    # Mismatched application_id -> 403
+    wrong_app_resp = client.post(
+        "/tantra/capabilities/cap-mangrove-monitoring/retrieve",
+        headers=reader_headers,
+        json={
+            "application_id": "OTHER_APP",
+            "access_token": grant["access_token"],
+            "request_id": grant["request_id"],
+        },
+    )
+    assert wrong_app_resp.status_code == 403
+
+    # Different RS256 subject cannot reuse tantra-sarathi-reader's grant -> 403
+    other_actor_headers = {"Authorization": f"Bearer {_sign_rs256_jwt(priv_pem, sub='other-sarathi-reader')}"}
+    cross_actor_resp = client.post(
+        "/tantra/capabilities/cap-mangrove-monitoring/retrieve",
+        headers=other_actor_headers,
+        json={
+            "application_id": "TANTRA",
+            "access_token": grant["access_token"],
+            "request_id": grant["request_id"],
+        },
+    )
+    assert cross_actor_resp.status_code == 403
+
+
+def test_rs256_vajra_fail_closed_permissions_and_rbac_http(rs256_env):
+    client = rs256_env["client"]
+    priv_pem = rs256_env["priv_pem"]
+    vajra_svc = rs256_env["vajra_svc"]
+    reader_headers = {"Authorization": f"Bearer {_sign_rs256_jwt(priv_pem)}"}
+    subject = pseudonymize_subject("rs256-vajra-fail-closed-http")
+    digest = hashlib.sha256(b"rs256-vajra-fail-closed-http").hexdigest()
+
+    # Invalid/missing RS256 credentials on VAJRA intelligence endpoints -> 401
+    assert client.get(
+        "/vajra/intelligence/events",
+        params={"subject": subject, "scope": "events:read"},
+    ).status_code == 401
+    expired_headers = {
+        "Authorization": f"Bearer {_sign_rs256_jwt(priv_pem, exp_offset_seconds=-60, iat_offset_seconds=-120)}"
+    }
+    assert client.get(
+        "/vajra/intelligence/events",
+        headers=expired_headers,
+        params={"subject": subject, "scope": "events:read"},
+    ).status_code == 401
+    assert client.get(
+        "/vajra/intelligence/permissions/status",
+        headers=expired_headers,
+        params={"subject": subject, "scope": "events:read"},
+    ).status_code == 401
+
+    # ecosystem-reader omitting subject/scope -> 403; partial subject without scope -> 400
+    assert client.get("/vajra/intelligence/events", headers=reader_headers).status_code == 403
+    assert client.get(
+        "/vajra/intelligence/events",
+        headers=reader_headers,
+        params={"subject": subject},
+    ).status_code == 400
+
+    # No permission record -> fail closed (403 on events, allowed=False on status)
+    assert client.get(
+        "/vajra/intelligence/events",
+        headers=reader_headers,
+        params={"subject": subject, "scope": "events:read"},
+    ).status_code == 403
+    missing_status = client.get(
+        "/vajra/intelligence/permissions/status",
+        headers=reader_headers,
+        params={"subject": subject, "scope": "events:read"},
+    )
+    assert missing_status.status_code == 200
+    assert missing_status.json()["allowed"] is False
+    assert missing_status.json()["state"] == "DENY_NOT_FOUND"
+
+    # Requester spoofing check: GRANT for another requester must NOT grant tantra-sarathi-reader
+    vajra_svc.upsert_permission(
+        PermissionOptOutRequest(
+            subject=subject,
+            requester="trusted-other-requester",
+            scope="events:read",
+            state=PermissionState.GRANT,
+            trace_id="tr-rs256-spoof-1",
+            evidence_ref=f"sha256:{digest}",
+        )
+    )
+    assert client.get(
+        "/vajra/intelligence/events",
+        headers=reader_headers,
+        params={"subject": subject, "scope": "events:read", "requester": "trusted-other-requester"},
+    ).status_code == 403
+
+    # RESTRICT and REVOKE both fail closed for tantra-sarathi-reader -> 403 & allowed=False
+    for state in (PermissionState.RESTRICT, PermissionState.REVOKE):
+        vajra_svc.upsert_permission(
+            PermissionOptOutRequest(
+                subject=subject,
+                requester="tantra-sarathi-reader",
+                scope="events:read",
+                state=state,
+                trace_id=f"tr-rs256-{state.value}",
+                evidence_ref=f"sha256:{digest}",
+            )
+        )
+        assert client.get(
+            "/vajra/intelligence/events",
+            headers=reader_headers,
+            params={"subject": subject, "scope": "events:read"},
+        ).status_code == 403
+        status_resp = client.get(
+            "/vajra/intelligence/permissions/status",
+            headers=reader_headers,
+            params={"subject": subject, "scope": "events:read"},
+        )
+        assert status_resp.status_code == 200
+        assert status_resp.json()["allowed"] is False
+        assert status_resp.json()["state"] == state.value
+
+    # Admin/operator VAJRA and TANTRA endpoints must reject ecosystem-reader -> 403
+    assert client.get("/vajra/users", headers=reader_headers).status_code == 403
+    assert client.get("/vajra/permissions", headers=reader_headers).status_code == 403
+    assert client.post(
+        "/vajra/permissions",
+        headers=reader_headers,
+        json={
+            "subject": subject,
+            "requester": "tantra-sarathi-reader",
+            "scope": "events:read",
+            "state": "GRANT",
+            "trace_id": "tr-rs256-unauth-write",
+            "evidence_ref": f"sha256:{digest}",
+        },
+    ).status_code == 403
+    assert client.post(
+        "/vajra/audit",
+        headers=reader_headers,
+        json={
+            "trace_id": "tr-rs256-aud-write",
+            "request_id": "req-rs256-aud-write",
+            "capability_id": "cap-vajra",
+            "dataset_id": "vajra.transactions",
+            "action": "tx_committed",
+            "actor": "tantra-sarathi-reader",
+            "content_digest": digest,
+            "record_count": 1,
+            "status": "completed",
+        },
+    ).status_code == 403
+    assert client.get("/vajra/audit/verify", headers=reader_headers).status_code == 403
+    assert client.post(
+        "/tantra/datasets/register",
+        headers=reader_headers,
+        json={
+            "dataset_id": "ds-unauth-reg",
+            "dataset_version": "1.0",
+            "schema_version": "1.0",
+            "board": "maritime",
+            "medium": "ais",
+            "language": "en",
+            "owner": "tantra-sarathi-reader",
+        },
+    ).status_code == 403
