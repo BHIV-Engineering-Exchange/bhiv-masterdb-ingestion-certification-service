@@ -97,7 +97,7 @@ class AuthService:
                 if key_path and os.path.exists(key_path):
                     try:
                         with open(key_path, "r", encoding="utf-8") as fh:
-                            self._public_key_pem = fh.read().strip()
+                            self._public_key_pem = normalize_rsa_public_key_text(fh.read())
                     except Exception as exc:
                         logger.warning("Could not read AUTH_JWT_PUBLIC_KEY_PATH: %s", exc)
 

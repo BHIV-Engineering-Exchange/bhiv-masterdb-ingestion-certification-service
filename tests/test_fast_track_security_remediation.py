@@ -405,3 +405,47 @@ def test_f06_non_string_sub_rejected(rsa_2048_pair):
         token = jwt.encode(payload, priv_pem, algorithm="RS256")
         with pytest.raises(AuthTokenError):
             service.decode_token(token)
+
+
+def test_rs256_jwt_verifier_normalizes_and_validates_keys_consistently(rsa_2048_pair, rsa_1024_pair, monkeypatch):
+    """RS256JWTVerifier keeps _public_key_pem/_public_key consistent and validates prod keys fail-closed."""
+    import base64
+    from cryptography.hazmat.primitives.serialization import load_pem_public_key
+    from security.middleware import RS256JWTVerifier
+
+    monkeypatch.delenv("ENVIRONMENT", raising=False)
+    monkeypatch.delenv("APP_ENV", raising=False)
+    monkeypatch.delenv("MASTERDB_ENV", raising=False)
+    monkeypatch.delenv("AUTH_JWT_PUBLIC_KEY", raising=False)
+    monkeypatch.delenv("AUTH_JWT_PUBLIC_KEY_PATH", raising=False)
+
+    fallback_verifier = RS256JWTVerifier()
+    assert fallback_verifier._public_key == fallback_verifier._public_key_pem
+
+    priv_2048_pem, pub_2048_pem = rsa_2048_pair
+    der_bytes = load_pem_public_key(pub_2048_pem.encode("utf-8")).public_bytes(
+        encoding=serialization.Encoding.DER,
+        format=serialization.PublicFormat.SubjectPublicKeyInfo,
+    )
+    b64_der = base64.b64encode(der_bytes).decode("ascii")
+
+    monkeypatch.setenv("ENVIRONMENT", "production")
+    monkeypatch.setenv("AUTH_JWT_PUBLIC_KEY", f'"{b64_der}"')
+    prod_verifier = RS256JWTVerifier()
+    assert prod_verifier._public_key == b64_der
+    now = int(time.time())
+    token = jwt.encode(
+        {"sub": "tantra-sarathi-reader", "jti": "jti-mw-1", "exp": now + 300},
+        priv_2048_pem,
+        algorithm="RS256",
+    )
+    assert prod_verifier.verify(token)["sub"] == "tantra-sarathi-reader"
+
+    _, pub_1024_pem = rsa_1024_pair
+    monkeypatch.setenv("AUTH_JWT_PUBLIC_KEY", pub_1024_pem)
+    with pytest.raises(RuntimeError, match="2048"):
+        RS256JWTVerifier()
+
+    monkeypatch.setenv("AUTH_JWT_PUBLIC_KEY", "not-a-valid-key")
+    with pytest.raises(RuntimeError, match="invalid"):
+        RS256JWTVerifier()

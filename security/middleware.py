@@ -10,7 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import JSONResponse
 
-from security.public_key import load_rsa_public_key
+from security.public_key import load_rsa_public_key, normalize_rsa_public_key_text
 
 
 def _error_response(request: Request, status_code: int, error_type: str, message: str) -> JSONResponse:
@@ -56,16 +56,17 @@ class JWTVerificationError(Exception):
 
 class RS256JWTVerifier:
     def __init__(self, public_key_pem: Optional[str] = None) -> None:
-        # Load RSA public key; in production require explicit key configuration
-        pem: Optional[str] = public_key_pem
-        if pem is None:
-            pem = os.environ.get("AUTH_JWT_PUBLIC_KEY", "").replace("\\n", "\n")
+        # Load RSA public key; in production require explicit, valid RSA >=2048-bit key configuration
+        pem: Optional[str] = normalize_rsa_public_key_text(public_key_pem) if public_key_pem else None
+        if not pem:
+            raw_env_key = os.environ.get("AUTH_JWT_PUBLIC_KEY", "")
+            pem = normalize_rsa_public_key_text(raw_env_key) if raw_env_key.strip() else None
             if not pem:
                 key_path = os.environ.get("AUTH_JWT_PUBLIC_KEY_PATH")
                 if key_path and os.path.exists(key_path):
                     with open(key_path, "r", encoding="utf-8") as fh:
-                        pem = fh.read()
-        # Determine if we are in production mode
+                        pem = normalize_rsa_public_key_text(fh.read())
+
         env_mode = (
             os.environ.get("ENVIRONMENT")
             or os.environ.get("APP_ENV")
@@ -78,17 +79,13 @@ class RS256JWTVerifier:
                 raise RuntimeError("AUTH_JWT_PUBLIC_KEY must be set in production for RS256 verification")
             # Fallback key generation for non-production/testing environments
             pem = self._generate_fallback_public_key()
+        elif is_production:
+            try:
+                load_rsa_public_key(pem)
+            except ValueError as exc:
+                raise RuntimeError(f"Authoritative RS256 public key is invalid: {exc}") from exc
+
         self._public_key_pem = pem
-        pem: Optional[str] = public_key_pem
-        if pem is None:
-            pem = os.environ.get("AUTH_JWT_PUBLIC_KEY", "").replace("\\n", "\n")
-            if not pem:
-                key_path = os.environ.get("AUTH_JWT_PUBLIC_KEY_PATH")
-                if key_path and os.path.exists(key_path):
-                    with open(key_path, "r", encoding="utf-8") as fh:
-                        pem = fh.read()
-        if not pem:
-            pem = self._generate_fallback_public_key()
         self._public_key = pem
 
     @staticmethod
@@ -139,7 +136,6 @@ class SecurityMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next):
         if not request.url.path.startswith("/production/"):
             return await call_next(request)
-
         auth_header = request.headers.get("authorization", "")
         if not auth_header.lower().startswith("bearer "):
             return _error_response(request, 401, "auth_error", "Missing bearer token.")
@@ -165,4 +161,3 @@ class SecurityMiddleware(BaseHTTPMiddleware):
         )
 
         return await call_next(request)
-
