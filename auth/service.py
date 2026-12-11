@@ -14,7 +14,7 @@ import uuid
 import jwt
 
 from auth.models import AuthIdentity
-from security.public_key import load_rsa_public_key
+from security.public_key import load_rsa_public_key, normalize_rsa_public_key_text
 
 logger = logging.getLogger("masterdb.auth")
 
@@ -64,19 +64,19 @@ def log_security_decision(
     return record
 
 
-def validate_rsa_public_key(pem_str: str) -> None:
-    if not pem_str or not pem_str.strip():
+def validate_rsa_public_key(key_material: str) -> None:
+    """Validate an authoritative RSA >=2048-bit public key (PEM or base64 DER SPKI)."""
+    if not isinstance(key_material, str) or not normalize_rsa_public_key_text(key_material):
         raise RuntimeError("Authoritative RS256 public key is empty.")
     try:
-        from cryptography.hazmat.primitives.serialization import load_pem_public_key
-        from cryptography.hazmat.primitives.asymmetric import rsa
-        key = load_pem_public_key(pem_str.encode("utf-8"))
+        load_rsa_public_key(key_material)
+    except ValueError as exc:
+        msg = str(exc).lower()
+        if "2048" in msg:
+            raise RuntimeError(f"Authoritative RS256 public key has insufficient key size (< 2048 bits): {exc}") from exc
+        raise RuntimeError(f"Authoritative RS256 public key is malformed or invalid: {exc}") from exc
     except Exception as exc:
         raise RuntimeError(f"Authoritative RS256 public key is malformed or invalid: {exc}") from exc
-    if not isinstance(key, rsa.RSAPublicKey):
-        raise RuntimeError("Authoritative RS256 public key is malformed or invalid: Key must be RSA.")
-    if key.key_size < 2048:
-        raise RuntimeError("Authoritative RS256 public key has insufficient key size (< 2048 bits).")
 
 
 class AuthService:
@@ -88,7 +88,8 @@ class AuthService:
     ) -> None:
         self._public_key_pem = public_key_pem
         if not self._public_key_pem:
-            env_pubkey = (os.environ.get("AUTH_JWT_PUBLIC_KEY") or "").replace("\\n", "\n").strip()
+            raw_env_pubkey = os.environ.get("AUTH_JWT_PUBLIC_KEY") or ""
+            env_pubkey = normalize_rsa_public_key_text(raw_env_pubkey) if raw_env_pubkey.strip() else ""
             if env_pubkey:
                 self._public_key_pem = env_pubkey
             else:
@@ -96,7 +97,7 @@ class AuthService:
                 if key_path and os.path.exists(key_path):
                     try:
                         with open(key_path, "r", encoding="utf-8") as fh:
-                            self._public_key_pem = fh.read().strip()
+                            self._public_key_pem = normalize_rsa_public_key_text(fh.read())
                     except Exception as exc:
                         logger.warning("Could not read AUTH_JWT_PUBLIC_KEY_PATH: %s", exc)
 

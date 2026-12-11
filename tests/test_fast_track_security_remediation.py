@@ -98,6 +98,146 @@ def test_f02_valid_2048_bit_key_starts_up_in_production(rsa_2048_pair, monkeypat
     assert service.public_key_pem == pub_2048_pem.strip()
 
 
+def test_f02_valid_2048_bit_base64_der_key_starts_up_and_enforces_claims_in_production(rsa_2048_pair, monkeypatch, tmp_path):
+    """Production startup and token decoding must consistently support base64 DER SPKI keys without weakening checks."""
+    import base64
+    from cryptography.hazmat.primitives.serialization import load_pem_public_key
+
+    priv_2048_pem, pub_2048_pem = rsa_2048_pair
+    der_bytes = load_pem_public_key(pub_2048_pem.encode("utf-8")).public_bytes(
+        encoding=serialization.Encoding.DER,
+        format=serialization.PublicFormat.SubjectPublicKeyInfo,
+    )
+    b64_der = base64.b64encode(der_bytes).decode("ascii")
+
+    monkeypatch.setenv("ENVIRONMENT", "production")
+    monkeypatch.setenv("JWT_ALGORITHM", "RS256")
+    monkeypatch.setenv("AUTH_JWT_SECRET", "stable-prod-secret-at-least-32-chars-long!")
+    monkeypatch.setenv("AUTH_ISSUER", "tantra-sarathi")
+    monkeypatch.setenv("AUTH_JWT_AUDIENCE", "masterdb")
+    monkeypatch.setenv("AUTH_JWT_PUBLIC_KEY", f'"{b64_der}"')
+
+    service = AuthService()
+    assert service.is_production is True
+    assert service.public_key_pem == b64_der
+
+    now = int(time.time())
+    valid_token = jwt.encode(
+        {
+            "sub": "tantra-sarathi-reader",
+            "iss": "tantra-sarathi",
+            "aud": "masterdb",
+            "roles": ["ecosystem-reader"],
+            "iat": now,
+            "exp": now + 300,
+        },
+        priv_2048_pem,
+        algorithm="RS256",
+    )
+    identity = service.decode_token(valid_token)
+    assert identity.actor == "tantra-sarathi-reader"
+    assert identity.is_tantra_verified is True
+
+    # Signature, issuer, and audience checks remain strictly enforced
+    other_priv = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    wrong_sig = jwt.encode(
+        {"sub": "tantra-sarathi-reader", "iss": "tantra-sarathi", "aud": "masterdb", "roles": ["ecosystem-reader"], "exp": now + 300},
+        other_priv,
+        algorithm="RS256",
+    )
+    with pytest.raises(AuthTokenError):
+        service.decode_token(wrong_sig)
+
+    wrong_iss = jwt.encode(
+        {"sub": "tantra-sarathi-reader", "iss": "untrusted", "aud": "masterdb", "roles": ["ecosystem-reader"], "exp": now + 300},
+        priv_2048_pem,
+        algorithm="RS256",
+    )
+    with pytest.raises(AuthTokenError, match="issuer"):
+        service.decode_token(wrong_iss)
+
+    wrong_aud = jwt.encode(
+        {"sub": "tantra-sarathi-reader", "iss": "tantra-sarathi", "aud": "wrong-aud", "roles": ["ecosystem-reader"], "exp": now + 300},
+        priv_2048_pem,
+        algorithm="RS256",
+    )
+    with pytest.raises(AuthTokenError, match="audience"):
+        service.decode_token(wrong_aud)
+
+    # Entitlement check continues to enforce fail-closed behavior
+    from models import CapabilityAccessRequest
+    from services.capability_registry_service import CapabilityAccessDeniedError, CapabilityRegistryService
+    from services.crypto_audit_emitter import CryptoAuditEmitter
+
+    audit_dir = tmp_path / "audit"
+    monkeypatch.setenv("MASTERDB_AUDIT_STORE_DIR", str(audit_dir))
+    cap_svc = CapabilityRegistryService(
+        store_dir=str(tmp_path / "cap"),
+        audit_emitter=CryptoAuditEmitter(store_dir=str(audit_dir)),
+    )
+    monkeypatch.delenv("AUTH_ENTITLED_APPS_TANTRA_SARATHI_READER", raising=False)
+    with pytest.raises(CapabilityAccessDeniedError):
+        cap_svc.request_access(
+            actor=identity.actor,
+            roles=identity.roles,
+            request_data=CapabilityAccessRequest(
+                application_id="TANTRA",
+                capability_id="cap-mangrove-monitoring",
+                purpose="environmental_monitoring",
+            ),
+        )
+    monkeypatch.setenv("AUTH_ENTITLED_APPS_TANTRA_SARATHI_READER", "TANTRA")
+    grant = cap_svc.request_access(
+        actor=identity.actor,
+        roles=identity.roles,
+        request_data=CapabilityAccessRequest(
+            application_id="TANTRA",
+            capability_id="cap-mangrove-monitoring",
+            purpose="environmental_monitoring",
+        ),
+    )
+    assert grant.authorized is True
+
+
+def test_f02_weak_or_malformed_base64_der_and_non_rsa_fail_startup_in_production(rsa_1024_pair, monkeypatch):
+    """Production startup must reject <2048-bit base64 DER, non-RSA keys, and malformed base64 strings."""
+    import base64
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.hazmat.primitives.serialization import load_pem_public_key
+
+    _, pub_1024_pem = rsa_1024_pair
+    der_1024 = load_pem_public_key(pub_1024_pem.encode("utf-8")).public_bytes(
+        encoding=serialization.Encoding.DER,
+        format=serialization.PublicFormat.SubjectPublicKeyInfo,
+    )
+    b64_1024 = base64.b64encode(der_1024).decode("ascii")
+
+    monkeypatch.setenv("ENVIRONMENT", "production")
+    monkeypatch.setenv("AUTH_JWT_SECRET", "stable-prod-secret-at-least-32-chars-long!")
+
+    monkeypatch.setenv("AUTH_JWT_PUBLIC_KEY", b64_1024)
+    with pytest.raises(RuntimeError, match="insufficient"):
+        validate_rsa_public_key(b64_1024)
+    with pytest.raises(RuntimeError, match="insufficient"):
+        AuthService()
+
+    monkeypatch.setenv("AUTH_JWT_PUBLIC_KEY", "not-valid-pem-or-base64-der!")
+    with pytest.raises(RuntimeError, match="malformed or invalid"):
+        validate_rsa_public_key("not-valid-pem-or-base64-der!")
+    with pytest.raises(RuntimeError, match="malformed or invalid"):
+        AuthService()
+
+    ec_pub_pem = ec.generate_private_key(ec.SECP256R1()).public_key().public_bytes(
+        encoding=serialization.Encoding.PEM,
+        format=serialization.PublicFormat.SubjectPublicKeyInfo,
+    ).decode("utf-8")
+    monkeypatch.setenv("AUTH_JWT_PUBLIC_KEY", ec_pub_pem)
+    with pytest.raises(RuntimeError, match="malformed or invalid"):
+        validate_rsa_public_key(ec_pub_pem)
+    with pytest.raises(RuntimeError, match="malformed or invalid"):
+        AuthService()
+
+
 def test_f02_no_fallback_to_hs256_in_production(rsa_2048_pair, monkeypatch):
     """In production mode, HS256 tokens must be strictly rejected even if AUTH_JWT_SECRET is configured."""
     _, pub_2048_pem = rsa_2048_pair
@@ -265,3 +405,47 @@ def test_f06_non_string_sub_rejected(rsa_2048_pair):
         token = jwt.encode(payload, priv_pem, algorithm="RS256")
         with pytest.raises(AuthTokenError):
             service.decode_token(token)
+
+
+def test_rs256_jwt_verifier_normalizes_and_validates_keys_consistently(rsa_2048_pair, rsa_1024_pair, monkeypatch):
+    """RS256JWTVerifier keeps _public_key_pem/_public_key consistent and validates prod keys fail-closed."""
+    import base64
+    from cryptography.hazmat.primitives.serialization import load_pem_public_key
+    from security.middleware import RS256JWTVerifier
+
+    monkeypatch.delenv("ENVIRONMENT", raising=False)
+    monkeypatch.delenv("APP_ENV", raising=False)
+    monkeypatch.delenv("MASTERDB_ENV", raising=False)
+    monkeypatch.delenv("AUTH_JWT_PUBLIC_KEY", raising=False)
+    monkeypatch.delenv("AUTH_JWT_PUBLIC_KEY_PATH", raising=False)
+
+    fallback_verifier = RS256JWTVerifier()
+    assert fallback_verifier._public_key == fallback_verifier._public_key_pem
+
+    priv_2048_pem, pub_2048_pem = rsa_2048_pair
+    der_bytes = load_pem_public_key(pub_2048_pem.encode("utf-8")).public_bytes(
+        encoding=serialization.Encoding.DER,
+        format=serialization.PublicFormat.SubjectPublicKeyInfo,
+    )
+    b64_der = base64.b64encode(der_bytes).decode("ascii")
+
+    monkeypatch.setenv("ENVIRONMENT", "production")
+    monkeypatch.setenv("AUTH_JWT_PUBLIC_KEY", f'"{b64_der}"')
+    prod_verifier = RS256JWTVerifier()
+    assert prod_verifier._public_key == b64_der
+    now = int(time.time())
+    token = jwt.encode(
+        {"sub": "tantra-sarathi-reader", "jti": "jti-mw-1", "exp": now + 300},
+        priv_2048_pem,
+        algorithm="RS256",
+    )
+    assert prod_verifier.verify(token)["sub"] == "tantra-sarathi-reader"
+
+    _, pub_1024_pem = rsa_1024_pair
+    monkeypatch.setenv("AUTH_JWT_PUBLIC_KEY", pub_1024_pem)
+    with pytest.raises(RuntimeError, match="2048"):
+        RS256JWTVerifier()
+
+    monkeypatch.setenv("AUTH_JWT_PUBLIC_KEY", "not-a-valid-key")
+    with pytest.raises(RuntimeError, match="invalid"):
+        RS256JWTVerifier()
