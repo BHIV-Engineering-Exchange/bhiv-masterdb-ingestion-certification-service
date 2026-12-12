@@ -1,0 +1,120 @@
+{
+  "http_status": 200,
+  "response_timestamp_utc": "2026-11-17T06:39:45.085Z",
+  "execution_duration_ms": 1122.48,
+  "trace_id": "tr-cmo-handshake-001",
+  "execution_id": "exec-cmo-handshake-001",
+  "contract_version": "1.0.0",
+  "content_digest_sha256": "3d9526d0b81f1221a4373b094f60ed24ef83103ef1bfb8277474b4c12b5e3aba",
+  "schema_validation_result": {
+    "schema_file": "datasets/cmo/cmo_marketing_intelligence.schema.json",
+    "meta_schema": "https://json-schema.org/draft/2020-12/schema",
+    "total_records_evaluated": 3,
+    "violations_detected": 0,
+    "status": "PASS"
+  },
+  "body": {
+    "data": {
+      "dataset_id": "ds-cmo-marketing-001",
+      "capability_id": "cap-cmo-marketing-intelligence",
+      "record_count": 3,
+      "summary": {
+        "total_spend_usd": 19400.0,
+        "total_revenue_usd": 90700.0,
+        "overall_roas": 4.68
+      },
+      "records": [
+        {
+          "campaign_id": "CMP-2026-Q4-001",
+          "campaign_name": "Bharat-Ecosystem-Q4-Awareness",
+          "channel": "search",
+          "impressions": 125000,
+          "clicks": 6250,
+          "conversions": 450,
+          "spend_usd": 7500.0,
+          "revenue_usd": 33750.0,
+          "roas": 4.5,
+          "cac": 16.67,
+          "attribution_model": "data_driven",
+          "status": "ACTIVE",
+          "start_date": "2026-10-01",
+          "end_date": "2026-11-30",
+          "last_updated_utc": "2026-11-06T08:30:00Z",
+          "provenance_source": "BIQOS-Marketing-Hub"
+        },
+        {
+          "campaign_id": "CMP-2026-Q4-004",
+          "campaign_name": "Gods-Eye-View-Defense-Search",
+          "channel": "search",
+          "impressions": 95000,
+          "clicks": 4100,
+          "conversions": 310,
+          "spend_usd": 5400.0,
+          "revenue_usd": 28080.0,
+          "roas": 5.2,
+          "cac": 17.42,
+          "attribution_model": "data_driven",
+          "status": "ACTIVE",
+          "start_date": "2026-10-15",
+          "end_date": "2026-11-15",
+          "last_updated_utc": "2026-11-06T08:30:00Z",
+          "provenance_source": "BIQOS-Marketing-Hub"
+        },
+        {
+          "campaign_id": "CMP-2026-Q4-007",
+          "campaign_name": "Maritime-AIS-Intelligence-Search",
+          "channel": "search",
+          "impressions": 110000,
+          "clicks": 4800,
+          "conversions": 390,
+          "spend_usd": 6500.0,
+          "revenue_usd": 28870.0,
+          "roas": 4.44,
+          "cac": 16.67,
+          "attribution_model": "last_touch",
+          "status": "ACTIVE",
+          "start_date": "2026-10-05",
+          "end_date": "2026-11-20",
+          "last_updated_utc": "2026-11-06T08:30:00Z",
+          "provenance_source": "BIQOS-Marketing-Hub"
+        }
+      ],
+      "timestamp": "2026-11-17T06:39:45.084120+00:00"
+    },
+    "capability": {
+      "capability_id": "cap-cmo-marketing-intelligence",
+      "capability_name": "CMO - Marketing Intelligence & Campaign Attribution Engine",
+      "description": "Governed marketing campaign performance, ROI, CAC, ROAS, and multi-touch attribution telemetry for the CMO Agent in BIQOS/BHIV.",
+      "domain": "marketing",
+      "dataset_id": "ds-cmo-marketing-001",
+      "version": "1.0.0"
+    },
+    "contract_version": "1.0.0",
+    "provenance": {
+      "dataset_id": "ds-cmo-marketing-001",
+      "capability_id": "cap-cmo-marketing-intelligence",
+      "version": "1.0.0",
+      "retrieval_timestamp": "2026-11-17T06:39:45.084451+00:00",
+      "content_digest_sha256": "3d9526d0b81f1221a4373b094f60ed24ef83103ef1bfb8277474b4c12b5e3aba",
+      "is_synthetic": true,
+      "masterdb_lineage": null,
+      "mdu_provenance": null,
+      "source": "BIQOS Marketing Telemetry Hub",
+      "repository": null,
+      "commit": null,
+      "certification": "MASTERDB-CERT-CMO-2026-001"
+    },
+    "content_digest_sha256": "3d9526d0b81f1221a4373b094f60ed24ef83103ef1bfb8277474b4c12b5e3aba",
+    "request_id": "req-aef56c597db3",
+    "trace_id": "tr-cmo-handshake-001",
+    "execution_id": "exec-cmo-handshake-001",
+    "access_metadata": {
+      "application_id": "CMO_AGENT",
+      "purpose": "marketing_intelligence",
+      "access_token": "grant-5adb4a70837d43[REDACTED]",
+      "authorization_status": "AUTHORIZED",
+      "timestamp": "2026-11-17T06:39:45.084512+00:00",
+      "expires_at": "2026-11-17T07:39:43.970894+00:00"
+    }
+  }
+}

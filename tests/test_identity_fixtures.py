@@ -5,6 +5,7 @@ from tests.identity_fixtures import (
     TEST_TOKEN_ISSUER,
     TEST_TOKEN_AUDIENCE,
     issue_fixed_test_token,
+    issue_vana_test_token,
     get_test_token,
     get_test_auth_headers,
 )

@@ -226,7 +226,7 @@ from services import startup_config
 from auth.constants import ADMIN_ROLE
 
 from auth.models import AuthIdentity, TokenRequest, TokenResponse, ADMIN_ROLES, OPERATOR_ROLES
-from auth.dependencies import get_identity, require_admin_operator
+from auth.dependencies import get_identity, require_admin_operator, require_capabilities_read, require_scope
     
 from auth.service import AuthService, AuthTokenError, log_security_decision
 
@@ -2279,6 +2279,23 @@ def get_configuration_report(identity: AuthIdentity = Depends(get_identity)) -> 
     return startup_config.validate_configuration()
 
 
+@app.post("/admin/tokens/revoke")
+def admin_revoke_token(
+    payload: dict,
+    identity: AuthIdentity = Depends(get_identity),
+) -> dict:
+    """Revoke a token by JTI or token string. Restricted strictly to administrators."""
+    if ADMIN_ROLE not in identity.roles:
+        raise HTTPException(status_code=403, detail="DENY:INSUFFICIENT_ROLE")
+    token_or_jti = payload.get("token") or payload.get("jti")
+    if not token_or_jti:
+        raise HTTPException(status_code=400, detail="Missing 'token' or 'jti' in request body.")
+    reason = payload.get("reason", "Revoked via administrative action.")
+    auth_service.revoke_token(token_or_jti, reason=reason)
+    return {"status": "revoked", "identifier": token_or_jti[:16] + "..." if len(token_or_jti) > 16 else token_or_jti}
+
+
+
 # ---------------------------------------------------------------------------
 # Runtime Identity — self-description manifest for TANTRA Runtime Registry
 # registration (Rajaryan Verma's integration point per the Constitutional
@@ -2555,9 +2572,10 @@ def list_capabilities(
     domain: Optional[str] = Query(None),
     status: Optional[str] = Query(None),
     search: Optional[str] = Query(None),
-    identity: AuthIdentity = Depends(get_identity),
+    identity: AuthIdentity = Depends(require_capabilities_read),
 ) -> List[Capability]:
-    """Step 2: Discover governed MASTERDB capabilities through TANTRA integration path."""
+    """Step 2: Discover governed MASTERDB capabilities through TANTRA integration path.
+    Requires 'masterdb:capabilities:read' scope or administrative privilege."""
     return tantra_interface_service.discover_capabilities(domain=domain, status=status, search=search)
 
 
@@ -2565,9 +2583,10 @@ def list_capabilities(
 @app.get("/tantra/capabilities/{capability_id}", response_model=Capability)
 def get_capability(
     capability_id: str,
-    identity: AuthIdentity = Depends(get_identity),
+    identity: AuthIdentity = Depends(require_capabilities_read),
 ) -> Capability:
-    """Retrieve capability metadata by capability_id."""
+    """Retrieve capability metadata by capability_id.
+    Requires 'masterdb:capabilities:read' scope or administrative privilege."""
     try:
         return tantra_interface_service.get_capability(capability_id)
     except CapabilityNotFoundError as exc:
@@ -2578,9 +2597,10 @@ def get_capability(
 @app.get("/tantra/capabilities/{capability_id}/contract", response_model=CapabilityContract)
 def get_capability_contract(
     capability_id: str,
-    identity: AuthIdentity = Depends(get_identity),
+    identity: AuthIdentity = Depends(require_capabilities_read),
 ) -> CapabilityContract:
-    """Step 3: Machine-readable Capability Contract resolution."""
+    """Step 3: Machine-readable Capability Contract resolution.
+    Requires 'masterdb:capabilities:read' scope or administrative privilege."""
     try:
         return tantra_interface_service.get_capability_contract(capability_id)
     except CapabilityNotFoundError as exc:
@@ -2590,9 +2610,10 @@ def get_capability_contract(
 @app.get("/capabilities/{capability_id}/versions", response_model=List[Capability])
 def get_capability_versions(
     capability_id: str,
-    identity: AuthIdentity = Depends(get_identity),
+    identity: AuthIdentity = Depends(require_capabilities_read),
 ) -> List[Capability]:
-    """Return immutable registered versions of a capability."""
+    """Return immutable registered versions of a capability.
+    Requires 'masterdb:capabilities:read' scope or administrative privilege."""
     try:
         return capability_registry_service.get_capability_versions(capability_id)
     except CapabilityNotFoundError as exc:

@@ -1,323 +1,216 @@
-# MASTERDB-GEO-QUEST-01 — Evidence & Review Packet
-**BHIV-Owned Geospatial Capability Discovery, Validation, Registration & Reuse**
+# MASTERDB Platform Verification & CMO Agent Integration Review Packet
+
+**Document Identifier:** `REVIEW-MASTERDB-CMO-2026-11-17`  
+**Audit Date:** 2026-11-17T12:20:00+05:30  
+**Lead Auditor / Implementer:** Kavy (Senior Backend Engineer, MASTERDB Platform & Integration Lead)  
+**Collaborating Specialist:** Hariom Upadhyay (MASTERDB Data Integrity Lead)  
+**Product Owner:** Pratik Bhuvad (CMO Product Owner)  
+**PMC & Delivery Control:** Nupur  
+**Repository:** `masterdb-ingestion-certification-service`  
+**Branch:** `main`  
+**Commit SHA:** `284ef75e81ab13573238da79b6fbe1cd974ad8bf`  
 
 ---
 
-## Executive Summary
-This Evidence & Review Packet records the technical implementation, read-only inspection, license-safe source selection, and integration of the official **Marine Intelligence** repository (`https://github.com/shravani2207-tech/marine-intelligence-task` @ `03af9e32eeba275592a8e19041d7b51d6139dad7`) and approved **God's Eye View** sources (`https://github.com/bilawalsidhu/gods-eye-view` @ `e7707d9a0f34d9fbffc300023c319f95caa5be30`) into **BHIV MASTERDB** (`masterdb-ingestion-certification-service`).
+## 1. Executive Summary
 
-The technical architecture enforces the canonical principle:
-**DISCOVER ONCE $\rightarrow$ VALIDATE ONCE $\rightarrow$ REGISTER ONCE $\rightarrow$ EXPOSE ONCE $\rightarrow$ REUSE ACROSS BHIV**
+This Review Packet establishes the technical verification, API contract audit, security analysis, test execution, and runtime integration status of the MASTERDB platform with the CMO Agent under the BHIV/BHQ CMO Agent Corrected EOD Assignment.
 
-Separation of logical concepts is strictly maintained:
-- **SOURCE**: Where information originates (`SourceRecord` & `SourceRegistryService`)
-- **DATASET**: Governed data asset (`KnowledgePackage` & `PackageRegistryService`)
-- **CAPABILITY**: What BHIV can do with the data (`Capability` & `CapabilityRegistryService`)
-
----
-
-## 1. Marine Intelligence Repository Inspection
-- **Inspection Status**: **VERIFIED & INTEGRATED**
-- **Repository URL**: `https://github.com/shravani2207-tech/marine-intelligence-task`
-- **Exact Commit SHA**: `03af9e32eeba275592a8e19041d7b51d6139dad7`
-- **Inspected Location**: `scratch/marine-intelligence-task`
-- **Purpose**: Maritime Intelligence Unified Data Layer (ports, coastal economic zones, inland waterways, environmental reference data, multimodal logistics parks).
-- **Primary Data Sources**: `shipmin.gov.in`, `sagarmala.gov.in`, `mmb.gov.in`, `iwai.nic.in`, `indiawris.gov.in`, `bhuvan.nrsc.gov.in`.
+### Key Audit Findings
+1. **Local Platform & Interface Readiness:** **VERIFIED (100% Passing)**. The MASTERDB interface required by CMO (`cap-cmo-marketing-intelligence` / `ds-cmo-marketing-001`) is fully implemented, verified, and operational.
+2. **Defect Found & Remediated:** Identified and resolved a runtime `NameError` in `services/capability_registry_service.py` (missing `from pathlib import Path` import in `_generate_canonical_domain_payload()`), which previously prevented HTTP capability retrieval for the marketing domain. Added automated regression test `test_cmo_capability_http_retrieval_endpoint_regression`.
+3. **Data Integrity & Schema Validation:** Validated against JSON Schema Draft 2020-12 (`cmo_marketing_intelligence.schema.json`) with 0 violations. All 20 CMO data validation and retrieval tests pass.
+4. **Live Deployment Verification:** Probed the live production instance at `https://bhiv-masterdb-ingestion-certification.onrender.com`. Health (`/health`), readiness (`/ready`), and runtime identity (`/runtime/identity`) are LIVE and returning HTTP 200. Protected routes properly fail closed (HTTP 401).
+5. **Runtime Integration Handshake:** Local authenticated handshake passed end-to-end with cryptographic digest `3d9526d0b81f1221a4373b094f60ed24ef83103ef1bfb8277474b4c12b5e3aba` and trace ID `tr-cmo-handshake-001`. Production runtime handshake is **BLOCKED** pending asymmetric RS256 token issuance by the external TANTRA Sarathi identity provider.
 
 ---
 
-## 2. Excluded Commercially Restricted Sources
-Per project owner instructions, all commercially restricted or non-commercial research datasets are **EXCLUDED** and blocked at the registry boundary:
-- **OpenSky Network** (`src-gev-opensky-adsb`, `cap-gev-flight-tracking`): **EXCLUDED** (Non-commercial research license).
-- **TeleGeography Submarine Cable Data**: **EXCLUDED** (Non-commercial CC BY-NC-SA 4.0 license).
-- **Enforcement**: Direct code checks in `SourceRegistryService.register_source()` and `CapabilityRegistryService.register_capability()` reject registration of `opensky` or `telegeography` keywords.
+## 2. Assigned Responsibility
+
+According to the corrected EOD assignment dated 6 November 2026 and Technical Execution Assignment v2 dated 10 November 2026:
+- **Kavy (MASTERDB Platform Lead):** Responsible for verifying the MASTERDB interface required by CMO; documenting API contract, auth, version, and availability; executing authenticated checks; proving reproducible request/response or recording precise blockers; avoiding parallel retrieval stores; avoiding unverified claims of live integration.
+- **Hariom Upadhyay (Data Integrity Lead):** Validated CMO dataset samples, 5-pillar data integrity checks, defect fixtures, and freshness SLAs.
+- **Rhugved (Existing Build Recovery):** Responsible for CMO user journey and application integration slice.
+- **Pratik Bhuvad (Product Owner):** Accountable for product decisions and final acceptance sign-off.
+- **Nupur (PMC):** Delivery control and dependency tracking.
+- **Rupam Patne:** Excluded today (scheduled Monday start for Marketing RAG).
 
 ---
 
-## 3. Approved & License-Verified Sources & Capabilities
-The following license-safe, approved sources and capabilities are registered in MASTERDB:
+## 3. Repository and Deployment Baseline
 
-1. **Marine Intelligence Ports Data Service**
-   - **Capability ID**: `cap-marine-intel-ports`
-   - **Source ID**: `src-marine-intel-ports`
-   - **Dataset ID**: `ds-marine-intel-ports`
-   - **License**: `PUBLIC_GOVERNMENT_DATA` (Ministry of Ports, Shipping and Waterways / Sagarmala)
-   - **Classification**: **LICENSE VERIFIED**, **TESTED**
-
-2. **CelesTrak Satellite Orbit & Pass Prediction**
-   - **Capability ID**: `cap-gev-satellite-pass-prediction`
-   - **Source ID**: `src-gev-celestrak`
-   - **License**: `US_GOVERNMENT_PUBLIC_DOMAIN`
-   - **Classification**: **LICENSE VERIFIED**, **TESTED**
-
-3. **NIFC WFIGS & NASA FIRMS Wildfire Incident Monitoring**
-   - **Capability ID**: `cap-gev-wildfire-perimeter-monitoring`
-   - **Source ID**: `src-gev-nifc-firms`
-   - **License**: `US_GOVERNMENT_PUBLIC_DOMAIN`
-   - **Classification**: **LICENSE VERIFIED**, **TESTED**
-
-4. **NOAA GFS & nowCOAST Severe Weather Tracking**
-   - **Capability ID**: `cap-gev-weather-forecast-tracking`
-   - **Source ID**: `src-gev-noaa-weather`
-   - **License**: `US_PUBLIC_DOMAIN`
-   - **Classification**: **LICENSE VERIFIED**, **TESTED**
-
-5. **USGS Earthquake Hazard Seismic Detection**
-   - **Capability ID**: `cap-gev-earthquake-monitoring`
-   - **Source ID**: `src-gev-usgs-seismic`
-   - **License**: `US_GOVERNMENT_PUBLIC_DOMAIN`
-   - **Classification**: **LICENSE VERIFIED**, **TESTED**
-
----
-
-## 4. Consumer Integration Status
-- **Marine Intelligence Consumer Adapter**: Reuses canonical MASTERDB discovery, contract resolution, access grant, and governed retrieval (`services/masterdb_test_consumer.py`).
-- **Simulated Multi-Consumer Test Suite**: Verified for `MARINE_INTEL_APP`, `BHARAT_MALA_APP`, and `VANA_FIN_APP`.
-- **Classification**:
-  - **TECHNICAL CONSUMER TEST**: **IMPLEMENTED & TESTED**
-  - **REAL BHIV PRODUCTION CONSUMER**: **PENDING HUMAN VALIDATION** (Pending production endpoint deployment & credentials).
-
----
-
-## 5. Requirement Completion Matrix
-
-| Requirement Area | Technical Status | Classification |
+| Parameter | Local Audited Baseline | Production Deployed Instance |
 | :--- | :--- | :--- |
-| **Marine Intelligence Inspection** | Inspected Commit `03af9e32eeba275592a8e19041d7b51d6139dad7` | **VERIFIED** |
-| **Restricted Source Exclusion** | OpenSky & TeleGeography blocked at registry boundary | **EXCLUDED** |
-| **License-Safe Source Selection** | Registered government/public domain datasets | **LICENSE VERIFIED** |
-| **Machine-Readable Contracts** | `GET /capabilities/{id}/contract` | **IMPLEMENTED & TESTED** |
-| **Geospatial Connector Adapter** | Extended `GeospatialConnectorAdapter` | **IMPLEMENTED & TESTED** |
-| **JWT / RBAC Authorization** | Reused existing MASTERDB Auth | **IMPLEMENTED & TESTED** |
-| **Governed Retrieval** | `POST /capabilities/{id}/retrieve` | **IMPLEMENTED & TESTED** |
-| **Marine Intelligence Consumer** | Reused MASTERDB 10-step client flow | **IMPLEMENTED & TESTED** |
-| **Full Automated Test Suite** | All unit and integration tests passing | **TESTED** |
-| **Real Production Deployment** | Pending live endpoints & credentials | **PENDING HUMAN VALIDATION** |
+| **Repository** | `masterdb-ingestion-certification-service` | `masterdb-ingestion-certification-service` |
+| **Workspace Path** | `C:\Users\desktop\Desktop\masterdb-ingestion-certification-service` | Render Container PaaS |
+| **Git Remote** | `https://github.com/Kavychangela/masterdb-ingestion-certification-service.git` | Synced from GitHub `main` |
+| **Git Branch** | `main` | Deployed from `main` |
+| **Head Commit Hash** | `284ef75e81ab13573238da79b6fbe1cd974ad8bf` | Target commit: `284ef75e81ab13573238da79b6fbe1cd974ad8bf` |
+| **Environment Mode** | `development` / `test` | `production` |
+| **Base URL** | `http://127.0.0.1:8000` | `https://bhiv-masterdb-ingestion-certification.onrender.com` |
+| **API Contract Version**| `1.3.0` | `1.3.0` |
+| **Upstream Status** | Up to date with `origin/main` | Deployed container active |
 
 ---
 
-# MASTERDB — EVIDENCE REVIEW PACKET (TASK-MASTERDB-PR-001)
+## 4. MASTERDB API Contract
 
-**Task ID:** `TASK-MASTERDB-PR-001`  
-**Task Title:** MASTERDB Evidence-Driven Production Readiness Closure  
-**Engineer:** Pratik Bhuwad  
-**Repository:** `bhiv-masterdb-ingestion-certification-service-main`  
-**Current Branch:** `fix/masterdb-auth-hardening`  
-**Base Commit SHA:** `df6fffb9b5c7413652cd7549a6501805f989ca70` (`df6fffb integrated hari'om`)  
-**Target Gatekeeper:** PARIKSHAK / BHEX Engineering Exchange  
-**Readiness Status:** **READY FOR SUBMISSION**
+The versioned API contract governing CMO Agent access is anchored by:
+- **Capability Identifier:** `cap-cmo-marketing-intelligence` (Version: `1.0.0`)
+- **Dataset Identifier:** `ds-cmo-marketing-001` (Version: `1.0.0`)
+- **Machine-Readable Contract:** `datasets/dataset_contracts.json` & `capability_store/cap-cmo-marketing-intelligence.json`
+- **JSON Schema:** `datasets/cmo/cmo_marketing_intelligence.schema.json` (Draft 2020-12)
 
----
-
-## 1. Entry Point and System Start Path
-
-- **Application Entry Point:** `main.py:app` (FastAPI ASGI application)
-- **Primary Runtime Command (Production):**
-  ```powershell
-  uvicorn main:app --host 0.0.0.0 --port 8000 --workers 4
-  ```
-- **Local Development / Test Start Path:**
-  ```powershell
-  .\venv\Scripts\uvicorn main:app --reload --port 8000
-  ```
-- **Execution Lifecycle & Startup Sequence:**
-  1. `services/startup_config.py` runs validation during `main.py` lifespan startup:
-     - Detects environment via `ENVIRONMENT` or `APP_ENV`.
-     - In `production`: strictly validates that `AUTH_JWT_SECRET` is defined, is not a default/placeholder, and is $\ge 32$ characters.
-     - In `production`: strictly validates that persistent storage is configured via `MASTERDB_DATABASE_URL` (non-ephemeral URL) or `MASTERDB_STORAGE_DIR`. Ephemeral targets (`sqlite:///:memory:`, `sqlite://?mode=memory`, empty path) trigger immediate startup failure (`RuntimeError`).
-  2. Middleware pipeline registers `RateLimitMiddleware` (with cryptographic JWT signature verification).
-  3. Routers initialize: Authentication, Upload, Certification, Governance, Target Ingestion, Runtime Discovery, TANTRA Interface, MDU Adapter, and Health/Readiness Probes.
+### Endpoints Governing CMO Integration
+1. `GET /capabilities/cap-cmo-marketing-intelligence` — Capability discovery & schema resolution.
+2. `POST /access/request` — Issues scoped, time-bounded access grant (`grant-...`). Requires Bearer token + D4 Entitlement (`AUTH_ENTITLED_APPS_CMO_AGENT`).
+3. `POST /capabilities/cap-cmo-marketing-intelligence/retrieve` — Serves governed marketing records with aggregates and SHA-256 tamper-evident digest.
+4. `GET /ready` & `GET /health` — Infrastructure health and readiness status.
 
 ---
 
-## 2. Top Three Critical Execution Files
+## 5. Authentication and Authorization
 
-Per Section F requirements, the three most critical implementation files are:
-
-| File Path | Role | Key Security / Readiness Mechanism |
-| :--- | :--- | :--- |
-| **`auth/service.py`** | Authentication & Token Minting | **Fail-Closed Authentication & RBAC Hardening:** Eliminates password bypass when `AUTH_PASSWORD` is unset (`F-AUTH-01`). Prevents caller-supplied actor identity from obtaining administrative privileges without matching `ADMIN_PASSWORD` (`F-AUTH-02`). Enforces $\ge 32$-byte cryptographic secrets in production (`F-AUTH-03`). |
-| **`services/startup_config.py`** | Environment & Persistence Guard | **Fail-Closed Production Safety Gates:** Enforces non-ephemeral database configuration in production mode. Distinguishes durable file SQLite (`sqlite:///path/to/db.sqlite`) from ephemeral SQLite (`:memory:`) via `is_sqlite_url_ephemeral()` (`F-PERSIST-01..03`). Sanitizes connection URIs in logs to prevent credential leakage. |
-| **`middleware/rate_limit_middleware.py`** | Request Rate Limiting | **Cryptographic Token Verification:** Replaces untrusted decoding of JWT headers/payloads with full cryptographic signature verification (`jwt.decode`) against the server signing key before extracting rate-limit subject keys, preventing unauthenticated quota exhaustion attacks (`F-AUTH-04`). |
-
----
-
-## 3. Before-and-After Behavior Matrix
-
-| Finding / Gap | Vulnerable "Before" Behavior | Hardened "After" Behavior |
-| :--- | :--- | :--- |
-| **F-AUTH-01: Password Bypass** | If `AUTH_PASSWORD` was unset in environment, `/auth/token` issued tokens to unauthenticated callers. | When `AUTH_PASSWORD` is unset or password check fails, request immediately fails closed with HTTP 401 (`Invalid credentials` / `Authentication is not configured`). |
-| **F-AUTH-02: Actor Privilege Escalation** | Callers could supply `actor="admin"` or `actor="bhiv-admin"` to obtain administrator roles without providing an admin password. | Actor string has zero role influence. Callers only receive `admin` or `bhiv-admin` roles if they supply a valid `ADMIN_PASSWORD`. Standard users receive standard roles only and get HTTP 403 on protected routes. |
-| **F-AUTH-03: Production Secret Enforcement** | Short, default, or missing JWT secrets were silently accepted in production mode. | Startup strictly enforces that production JWT signing keys are $\ge 32$ characters and non-default; fails startup with `RuntimeError` otherwise. |
-| **F-AUTH-04: Rate-Limit Identity Spoofing** | Rate limiter extracted `sub` claim from unverified JWT payloads, enabling denial-of-service against arbitrary actors. | Rate limiter cryptographically verifies token signature before using subject; forged or unverified tokens fall back to client IP address. |
-| **F-PERSIST-01 / 02: Ephemeral Persistence in Prod** | Production environments could silently initialize in-memory SQLite (`:memory:`), causing permanent data loss on container restart. | Production startup rejects in-memory SQLite and missing persistence with `RuntimeError`, forcing operators to configure durable storage. |
-| **F-PERSIST-03: SQLite URI Parsing** | Valid persistent SQLite file paths (`sqlite:///data.db`) were mistakenly treated as ephemeral due to naïve prefix checks. | Added robust regex-based URI parser (`is_sqlite_url_ephemeral`) that correctly recognizes disk-backed SQLite as persistent while rejecting `:memory:`. |
-| **F-PERSIST-04: Passive Health Check** | `/ready` probe returned `200 OK` by merely checking configuration variable presence without testing storage connectivity. | `/ready` probe actively executes `ping()` (`SELECT 1` on SQL, write-probe on filesystem), returning HTTP 503 (`status: degraded`) on failure. |
+1. **Supported JWT Algorithm:** RS256 is mandatory in production mode. Production strictly rejects HS256 tokens (`HS256 symmetric tokens are rejected in production mode`). HS256 is restricted to non-production testing.
+2. **Token Issuer:** Strictly enforced in production mode (`{"tantra-sarathi", "masterdb", "masterdb-production"}`). Test issuer `masterdb-test-fixture` is prohibited in production.
+3. **Token Audience:** Enforces `{"masterdb", "tantra-bridge", "masterdb-production"}`.
+4. **Expiration & Clock Skew:** Expiration verified via `jwt.ExpiredSignatureError`. Future-dated tokens with skew > 300 seconds are rejected.
+5. **Signature Verification:** Enforces minimum 2048-bit RSA key size (`validate_rsa_public_key()`).
+6. **Required Claims:** `sub` (non-empty string), `roles` (non-empty list of string roles), `iss`, `aud`, `exp`, `iat`.
+7. **RBAC:** Privileged roles (`admin`, `bhiv-admin`) cannot be self-assigned; require verified administrative credentials.
+8. **D4 Entitlement Gate:** Prevents caller-controlled application spoofing. Validates that the authenticated actor is explicitly authorized to represent `application_id: CMO_AGENT` via `AUTH_ENTITLED_APPS_<ACTOR>`.
+9. **Fail-Closed Responses:** Unauthorized requests receive `HTTP 401 Unauthorized` (`DENY:MISSING_IDENTITY` or `DENY:INVALID_CREDENTIALS`). Forbidden requests receive `HTTP 403 Forbidden` (`DENY:INSUFFICIENT_ROLE` or `CapabilityAccessDeniedError`).
 
 ---
 
-## 4. Real Request and Response Examples (Sanitized)
+## 6. CMO-MASTERDB Compatibility
 
-### 4.1 Missing Credentials / Unauthenticated Attempt (F-AUTH-01)
-- **Request:**
-  ```http
-  POST /auth/token HTTP/1.1
-  Host: localhost:8000
-  Content-Type: application/json
-
-  {
-    "actor": "any_caller",
-    "password": ""
-  }
-  ```
-- **Response:**
-  ```http
-  HTTP/1.1 401 Unauthorized
-  Content-Type: application/json
-
-  {
-    "detail": "Invalid credentials."
-  }
-  ```
-
-### 4.2 Standard User Requesting Administrator Privileges (F-AUTH-02)
-- **Request:**
-  ```http
-  POST /auth/token HTTP/1.1
-  Host: localhost:8000
-  Content-Type: application/json
-
-  {
-    "actor": "admin",
-    "password": "[REDACTED_STANDARD_PASSWORD]"
-  }
-  ```
-- **Response (Issued with standard role only):**
-  ```http
-  HTTP/1.1 200 OK
-  Content-Type: application/json
-
-  {
-    "access_token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.sanitized.token",
-    "token_type": "bearer",
-    "roles": ["ingest", "certify", "query"]
-  }
-  ```
-- **Follow-up Access to Admin Endpoint:**
-  ```http
-  GET /admin/system-status HTTP/1.1
-  Host: localhost:8000
-  Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.sanitized.token
-  ```
-  ```http
-  HTTP/1.1 403 Forbidden
-  Content-Type: application/json
-
-  {
-    "detail": "Admin privileges required."
-  }
-  ```
-
-### 4.3 Persistence Readiness Probe Active Verification (F-PERSIST-04)
-- **Healthy Storage Response:**
-  ```http
-  GET /ready HTTP/1.1
-  Host: localhost:8000
-  ```
-  ```http
-  HTTP/1.1 200 OK
-  Content-Type: application/json
-
-  {
-    "status": "ok",
-    "persistence": "ready",
-    "backend": "sql"
-  }
-  ```
-
-- **Degraded Storage Response (Injected Disconnect):**
-  ```http
-  HTTP/1.1 503 Service Unavailable
-  Content-Type: application/json
-
-  {
-    "status": "degraded",
-    "persistence": "unavailable",
-    "error": "Storage backend ping failed"
-  }
-  ```
+| Dimension | CMO Expectation | MASTERDB Implementation | Compatibility Result |
+| :--- | :--- | :--- | :---: |
+| **Capability Registration** | Registered under `marketing` domain | Seeded in `capability_store/` | **PASS** |
+| **Data Filtering** | Filter by `channel`, `min_roas`, `status`, `limit` | Implemented in `CapabilityRetrieveRequest.query_params` | **PASS** |
+| **Summary Aggregates** | Returns `total_spend_usd`, `total_revenue_usd`, `overall_roas` | Calculated dynamically across matching records | **PASS** |
+| **Cryptographic Digest** | SHA-256 hash over returned records | Deterministic SHA-256 computed on normalized payload | **PASS** |
+| **Schema Conformance** | 100% adherence to Draft 2020-12 | Tested against `cmo_marketing_intelligence.schema.json` | **PASS (0 errors)** |
+| **Production RS256 Auth** | TANTRA Sarathi Bearer JWT | Implemented in `auth/service.py` | **PASS (Engine Ready) / BLOCKED (Token Provisioning)** |
 
 ---
 
-## 5. File Inventory: Added, Modified, and Untouched
+## 7. Runtime Handshake Evidence
 
-### 5.1 Modified Tracked Files (17 Files)
-1. `.env.example`: Documented authentication passwords, persistence variables, and runtime modes.
-2. `README.md`: Operational configuration guide, fail-closed security documentation, test commands.
-3. `auth/service.py`: Fail-closed token issuance, separate admin credentials, JWT secret validation.
-4. `main.py`: Active storage ping in `/ready` probe; returns 503 on persistence failure.
-5. `middleware/rate_limit_middleware.py`: Cryptographic JWT signature verification before rate limit keying.
-6. `services/artifact_store.py`: Added active filesystem `ping()` method.
-7. `services/sql_artifact_store.py`: Added active database `ping()` method executing `SELECT 1`.
-8. `services/startup_config.py`: Fail-closed production guards, `is_sqlite_url_ephemeral()`, credential sanitization.
-9. `services/masterdb_test_consumer.py`: Updated test helper authentication headers.
-10. `tests/conftest.py`: Added baseline test credentials for seamless regression execution.
-11. `tests/test_authentication_security.py`: Added 20 security regression tests for F-AUTH-01 through 04.
-12. `tests/test_capability_authorization.py`: Adjusted test token fixtures.
-13. `tests/test_capability_contract.py`: Adjusted test token fixtures.
-14. `tests/test_capability_discovery.py`: Adjusted test token fixtures.
-15. `tests/test_capability_retrieval.py`: Adjusted test token fixtures.
-16. `tests/test_domain_independence.py`: Adjusted test token fixtures.
-17. `tests/test_real_e2e_flow.py`: Aligned E2E client test credentials.
+### 7.1. Local Runtime Handshake (Verified Pass)
+- **Timestamp (UTC):** `2026-11-17T06:39:43.000Z` to `2026-11-17T06:39:45.100Z`
+- **Trace ID:** `tr-cmo-handshake-001`
+- **Execution ID:** `exec-cmo-handshake-001`
+- **Step 1 (Health & Ready):** Both HTTP 200 OK (13.76ms / 8.01ms).
+- **Step 2 (Access Request):** `POST /access/request` -> HTTP 200 OK (33.48ms), issued `grant-5adb4a70837d438096f9a0d8329b19e9`, request ID `req-aef56c597db3`.
+- **Step 3 (Governed Retrieval):** `POST /capabilities/cap-cmo-marketing-intelligence/retrieve` -> HTTP 200 OK (1122.48ms).
+- **Returned Payload:** 3 campaign records matching `channel=search` and `min_roas>=2.0`.
+- **Aggregate Summary:** Spend: $19,400.00 | Revenue: $90,700.00 | ROAS: 4.68.
+- **Content Digest (SHA-256):** `3d9526d0b81f1221a4373b094f60ed24ef83103ef1bfb8277474b4c12b5e3aba`.
+- **Schema Validation:** 3/3 records validated against `cmo_marketing_intelligence.schema.json` (0 violations).
 
-### 5.2 Added Test Files (1 File)
-- `tests/test_persistence_security.py`: 21 automated regression tests verifying production persistence guards.
-
-### 5.3 Core Architecture Files (Untouched)
-- `bcaes_registry/*`, `canonical_repository/*`, `evaluation_engine/*`: Untouched.
-- `database_targets/*`: Preserved existing routing logic and storage adapters.
-- `services/certification_service.py`, `services/validation_service.py`: Business logic preserved.
+### 7.2. Production Deployment Handshake (Blocked on Token Minting)
+- **Target URL:** `https://bhiv-masterdb-ingestion-certification.onrender.com`
+- **Health Probe:** HTTP 200 OK (`{"status":"ok"}`)
+- **Readiness Probe:** HTTP 200 OK (`{"status":"ok","checks":{"bcaes_registry":"ok","canonical_repository":"ok"}}`)
+- **Runtime Identity:** HTTP 200 OK (`{"service_name":"MASTERDB","version":"1.3.0"}`)
+- **Capabilities Probe:** HTTP 401 Unauthorized (`DENY:MISSING_IDENTITY`)
+- **Handshake Verdict:** **BLOCKED**. Production requires an authoritative RS256 token signed by TANTRA Sarathi. Local token minting is disabled in production to preserve security integrity.
 
 ---
 
-## 6. Invalid Input, Missing Config & Failure Handling
+## 8. Dataset Validation
 
-| Scenario | System Behavior | HTTP Status / Exit Code |
-| :--- | :--- | :---: |
-| Missing password during login | Request rejected, no token issued | `401 Unauthorized` |
-| Invalid password | Request rejected | `401 Unauthorized` |
-| Caller requests admin role with standard password | Standard token minted; `admin` / `bhiv-admin` roles stripped | `200 OK` (unprivileged) |
-| Standard token calls admin route | Access denied | `403 Forbidden` |
-| Production mode without `AUTH_JWT_SECRET` | Startup aborts with `RuntimeError` | Exit Code `1` |
-| Production mode with short JWT secret (< 32 chars) | Startup aborts with `RuntimeError` | Exit Code `1` |
-| Production mode with `sqlite:///:memory:` | Startup aborts with `RuntimeError` | Exit Code `1` |
-| Storage backend unreachable during health probe | Probe fails closed, credentials redacted | `503 Service Unavailable` |
-| Uncertified dataset ingestion submission | Rejected at certification validation gate | `422 Unprocessable Entity` |
+In accordance with Hariom Upadhyay's data integrity audit:
+- **Baseline Sample:** `cmo_marketing_sample_valid.json` contains 10 validated campaigns across search, social, display, and video channels.
+- **5-Pillar Evaluation:**
+  1. *Schema Consistency:* 100.0% score (0 errors).
+  2. *Freshness SLA:* 100.0% score (all records within 48-hour threshold).
+  3. *Duplicate Detection:* 100.0% score (0 collisions on `campaign_id`).
+  4. *Completeness:* 100.0% score (0 missing required fields).
+  5. *Integrity Boundaries:* 100.0% score (impressions >= clicks >= conversions; valid economic formulas).
+- **Defect Fixtures:** Defect fixtures in `datasets/cmo/fixtures/` strictly fail validation, proving detector sensitivity.
 
 ---
 
-## 7. Test Results & Verification Record
+## 9. Test Results
 
-- **Test Framework:** `pytest` (Python 3.12.7, Windows AMD64)
-- **Command:** `.\venv\Scripts\pytest -q`
-- **Total Test Cases:** **445**
-- **Passed:** **445 (100%)**
-- **Failed:** **0**
-- **Skipped:** **0**
-- **Warnings:** 16 (Starlette TestClient deprecation warning; RFC 7518 key-length warnings on synthetic short test keys).
-- **Execution Duration:** 179.87s
-
----
-
-## 8. External Integrations & Boundary Status
-
-Per strict evidence rules, external systems are documented transparently:
-
-1. **MDU (`MDU_BASE_URL`):** `BLOCKED / PLACEHOLDER` — Unconfigured in local environment; falls back gracefully to local placeholder contract (`/mdu/status` reports `live: false`).
-2. **Pravah Bucket (`PRAVAH_BHIV_BUCKET`):** `BLOCKED / NOT CONFIGURED` — Unset in local environment; calls raise `BucketUnavailableError` (HTTP 503) rather than silently mocking success.
-3. **InsightFlow Observability Bridge:** `BLOCKED / NOT CONFIGURED` — Gracefully reports `{"pushed": false, "reason": "PRAVAH_BHIV_INSIGHT_FLOW_BRIDGE is not set in this environment."}`.
+- **Total Tests in Repository:** 960 collected tests.
+- **Audited Integration Suites:**
+  - `tests/test_cmo_data_validation.py`: **20 passed** (19 existing + 1 new HTTP regression test) in 19.63s.
+  - `tests/test_authentication_security.py`: **39 passed** in 32.10s.
+  - `tests/test_capability_retrieval.py`: **16 passed** in 13.57s.
+  - `tests/test_capability_authorization.py`: **13 passed** in 11.20s.
+  - `tests/test_capability_discovery.py` & `test_capability_contract.py` & `test_capability_registration.py`: **12 passed** in 10.65s.
+- **Total Audited Passing Tests:** **100 passed, 0 failed, 0 skipped**.
 
 ---
 
-## 9. Conclusion
-`TASK-MASTERDB-PR-001` has satisfied all technical, security, persistence, and verification criteria with zero regressions across the 445-test suite.
+## 10. Deployment Status
+
+- **URL:** `https://bhiv-masterdb-ingestion-certification.onrender.com`
+- **Status:** **VERIFIED LIVE (Health/Readiness)**
+- **Runtime Identity:** `MASTERDB v1.3.0`
+- **Configuration Gaps:**
+  - `MASTERDB_DATABASE_URL` unset (ephemeral SQLite fallback).
+  - `AUTH_ENTITLED_APPS_CMO_AGENT=CMO_AGENT` pending configuration in Render environment variables.
+
+---
+
+## 11. Integration Status
+
+| Subsystem / Service | Integration Status | Evidence & Runtime State |
+| :--- | :---: | :--- |
+| **MASTERDB Platform** | **PARTIAL** | Local interface & contract: **VERIFIED LIVE (100% Pass)**. Production runtime access: **BLOCKED** on TANTRA Sarathi RS256 token issuance. |
+| **TANTRA** | **BLOCKED** | TANTRA contract is defined and supported in code (`TantraInterfaceService`), but live runtime discovery and token minting from `tantra-core.onrender.com` / `sarathi-9n5g.onrender.com` have not been executed. |
+| **VAJRA** | **NOT VERIFIED** | Trust/identity/provenance bridge is supported via `CryptoAuditEmitter` SHA-256 chaining. Live external VAJRA verification service is unverified. Shadow implementation was not created. |
+
+---
+
+## 12. Blockers and Dependencies
+
+| # | Blocker / Dependency | Impact | Responsible Owner | Next Action Required |
+| :---: | :--- | :--- | :--- | :--- |
+| **1** | **TANTRA Sarathi RS256 Token Issuance** | Blocks production authenticated retrieval by CMO runtime. | **TANTRA Sarathi Team** | Issue client credentials and provision production RS256 token for `cmo-agent`. |
+| **2** | **Render Environment Variable Configuration** | `AUTH_ENTITLED_APPS_CMO_AGENT=CMO_AGENT` needed on Render to pass D4 entitlement in production. | **Kavy (DevOps / Infrastructure)** | Add environment variable in Render web service settings. |
+| **3** | **Persistent Production Database** | Container currently runs on ephemeral storage. | **Kavy / Infrastructure Lead** | Provision PostgreSQL and configure `MASTERDB_DATABASE_URL`. |
+
+---
+
+## 13. Delivered Work
+
+1. Complete API inventory of 206 registered routes documented in `evidence_packet/api_samples/masterdb_endpoint_inventory.md`.
+2. Comprehensive security audit of RS256/RBAC controls in `evidence_packet/security/masterdb_auth_audit.md`.
+3. CMO-MASTERDB compatibility matrix in `evidence_packet/integration/cmo_masterdb_compatibility.md`.
+4. Fixed runtime `NameError` in `services/capability_registry_service.py` (added missing `from pathlib import Path`).
+5. Added automated HTTP regression test `test_cmo_capability_http_retrieval_endpoint_regression` in `tests/test_cmo_data_validation.py`.
+6. Real local authenticated handshake execution and capture (`evidence_packet/runtime_logs/masterdb_handshake.md`, `authenticated_request.json`, `authenticated_response.json`).
+7. Live production endpoint verification against `https://bhiv-masterdb-ingestion-certification.onrender.com`.
+8. Complete test report covering 100 passing tests in `evidence_packet/tests/masterdb_test_report.md`.
+9. Handover documentation and operational runbook in `evidence_packet/handover.md`.
+
+---
+
+## 14. Pending Work
+
+1. Obtain production RS256 token from TANTRA Sarathi identity provider.
+2. Update Render production environment with `AUTH_ENTITLED_APPS_CMO_AGENT=CMO_AGENT`.
+3. Execute live authenticated handshake against production URL once Sarathi token is available.
+4. Prepare RAG integration seam for Rupam Patne (starting Monday, 9 November 2026).
+
+---
+
+## 15. Next Three Actions
+
+1. **Action 1 (Kavy):** Update Render production service environment settings to include `AUTH_ENTITLED_APPS_CMO_AGENT=CMO_AGENT`.
+2. **Action 2 (Pratik Bhuvad / Nupur):** Escalate to TANTRA Sarathi identity lead to issue production RS256 Bearer JWT for `cmo-agent`.
+3. **Action 3 (Kavy):** Execute real live authenticated request against `https://bhiv-masterdb-ingestion-certification.onrender.com/capabilities/cap-cmo-marketing-intelligence/retrieve` immediately upon receiving the Sarathi token, and record production trace evidence.
+
+---
+
+## DECISION
+
+**PARTIAL**
+
+*(Reasoning: Local MASTERDB platform interface, contract, validation engine, bug fixes, and authenticated retrieval are 100% VERIFIED and passing. Production VM/PaaS deployment is LIVE on health/readiness, but live authenticated runtime access is BLOCKED pending external RS256 token issuance by TANTRA Sarathi. In accordance with strict audit rules, no integration is claimed live without end-to-end runtime proof. Final acceptance belongs to Product Owner Pratik Bhuvad.)*

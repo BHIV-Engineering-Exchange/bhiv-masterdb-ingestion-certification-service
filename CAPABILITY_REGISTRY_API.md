@@ -14,10 +14,18 @@ caller cannot grant itself roles through the request body.
 - `POST /capabilities/register` registers a capability version using a
   `Capability` JSON object. A repeated capability ID/version returns `409`;
   each distinct version is retained as an immutable snapshot.
+  each distinct version is retained as an immutable snapshot. Requires `bhiv-admin` role.
 - `GET /capabilities?domain=&status=&search=` filters capability metadata.
 - `GET /capabilities/{capability_id}/versions` returns registered versions.
+  Requires Bearer authentication with scope `masterdb:capabilities:read` or administrative privilege.
+  - Unauthenticated requests return `401 Unauthorized` (`DENY:MISSING_IDENTITY`).
+  - Expired, malformed, or revoked tokens return `401 Unauthorized`.
+  - Tokens lacking the `masterdb:capabilities:read` scope return `403 Forbidden` (`DENY:INSUFFICIENT_SCOPE`).
+- `GET /capabilities/{capability_id}` returns specific capability metadata. Requires `masterdb:capabilities:read`.
+- `GET /capabilities/{capability_id}/versions` returns registered versions. Requires `masterdb:capabilities:read`.
 - `GET /capabilities/{capability_id}/contract` resolves its machine-readable
   contract and MDU schema/provenance references.
+  contract and MDU schema/provenance references. Requires `masterdb:capabilities:read`.
 - `POST /access/request` evaluates capability status, required roles, allowed
   consumer, requested version, and purpose.
 - `POST /capabilities/{capability_id}/retrieve` returns capability data only
@@ -25,6 +33,22 @@ caller cannot grant itself roles through the request body.
   are bound to the authenticated actor as well as the application, capability,
   version, and retrieval scope; another actor cannot replay a grant token or
   request ID.
+
+### VANA Scoped Read-Only Token Access
+For external VANA services requiring read-only catalog access:
+1. **Scope:** `masterdb:capabilities:read`
+2. **Actor:** `vana-service` (or designated VANA service identity)
+3. **Allowed Operations:** `GET /capabilities`, `GET /capabilities/{id}`, `GET /capabilities/{id}/contract`, `GET /capabilities/{id}/versions`.
+4. **Prohibited Operations:** `POST`, `PUT`, `DELETE` operations and administrative routes are rejected with `403 Forbidden` or `405 Method Not Allowed`.
+5. **Revocation:** Tokens can be revoked by administrators via `auth_service.revoke_token(jti_or_token)` or `POST /admin/tokens/revoke`.
+
+Example Authenticated Request:
+```bash
+curl -i \
+  -H "Authorization: Bearer <VANA_READ_ONLY_TOKEN>" \
+  http://163.128.209.18:30308/capabilities
+```
+Expected response: `HTTP/1.1 200 OK` containing the list of capability definitions without exposing internal secrets or write access.
 
 ## GEO-QUEST candidate-only integration
 

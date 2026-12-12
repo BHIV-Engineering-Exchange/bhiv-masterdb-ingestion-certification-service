@@ -80,3 +80,45 @@ def require_admin_operator(identity: AuthIdentity = Depends(get_identity)):
     if not (set(identity.roles) & (ADMIN_ROLES | OPERATOR_ROLES)) and (identity.actor.lower() not in admin_actors):
         raise HTTPException(status_code=403, detail="DENY:INSUFFICIENT_ROLE")
     return identity
+
+
+def require_scope(required_scope: str):
+    """Enforces that the authenticated identity possesses the specified scope or administrative role."""
+    def scope_dependency(
+        request: Request = None,
+        identity: AuthIdentity = Depends(get_identity),
+    ) -> AuthIdentity:
+        cid = None
+        path = f"require_scope:{required_scope}"
+        if request is not None:
+            cid = (
+                request.headers.get("X-Correlation-Id")
+                or request.headers.get("X-Request-Id")
+                or request.headers.get("X-Trace-Id")
+            )
+            try:
+                path = request.url.path
+            except Exception:
+                path = f"require_scope:{required_scope}"
+
+        if not identity.has_scope(required_scope):
+            log_security_decision(
+                logger=logger,
+                outcome="DENY",
+                reason_code="DENY:INSUFFICIENT_SCOPE",
+                policy_reference=path,
+                actor_reference=identity.actor,
+                correlation_id=cid,
+            )
+            raise HTTPException(
+                status_code=403,
+                detail=f"DENY:INSUFFICIENT_SCOPE: Missing required scope '{required_scope}'",
+            )
+        return identity
+
+    return scope_dependency
+
+
+# Scoped dependency for capability catalog read access
+require_capabilities_read = require_scope("masterdb:capabilities:read")
+

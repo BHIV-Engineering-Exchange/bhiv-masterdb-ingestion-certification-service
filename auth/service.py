@@ -2,11 +2,13 @@
 Auth — JWT issuance and verification.
 """
 from datetime import datetime, timedelta, timezone
+import hashlib
 import hmac
 import json
 import logging
 import os
 import secrets
+import threading
 import time
 from typing import Any, Dict, List, Optional
 import uuid
@@ -164,6 +166,76 @@ class AuthService:
             except ValueError:
                 self._expiry_minutes = _DEFAULT_EXPIRY_MINUTES
 
+        # Thread-safe token revocation registry
+        self._revocation_lock = threading.Lock()
+        self._revoked_tokens: set = set()
+        self._revocation_store_path = os.environ.get("AUTH_REVOCATION_STORE_PATH")
+        if not self._revocation_store_path:
+            storage_root = os.environ.get("MASTERDB_STORAGE_DIR")
+            if storage_root:
+                self._revocation_store_path = os.path.join(storage_root, "revoked_tokens.json")
+        self._load_revocations()
+
+    @staticmethod
+    def _compute_token_hash(token: str) -> str:
+        return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+    def _load_revocations(self) -> None:
+        if self._revocation_store_path and os.path.exists(self._revocation_store_path):
+            try:
+                with open(self._revocation_store_path, "r", encoding="utf-8") as fh:
+                    data = json.load(fh)
+                    if isinstance(data, list):
+                        self._revoked_tokens = set(data)
+            except Exception as exc:
+                logger.warning("Could not load token revocations from %s: %s", self._revocation_store_path, exc)
+
+    def _save_revocations(self) -> None:
+        if self._revocation_store_path:
+            try:
+                os.makedirs(os.path.dirname(os.path.abspath(self._revocation_store_path)), exist_ok=True)
+                with open(self._revocation_store_path, "w", encoding="utf-8") as fh:
+                    json.dump(sorted(list(self._revoked_tokens)), fh, indent=2)
+            except Exception as exc:
+                logger.warning("Could not persist token revocations to %s: %s", self._revocation_store_path, exc)
+
+    def revoke_token(self, token_or_jti: str, reason: str = "") -> None:
+        """Revoke a token by jti, full token string, or token hash."""
+        if not token_or_jti or not str(token_or_jti).strip():
+            raise AuthTokenError("Token or JTI to revoke cannot be empty.")
+        val = token_or_jti.strip()
+        with self._revocation_lock:
+            # If it looks like a JWT (header.payload.signature), compute hash and inspect jti
+            if val.count(".") == 2:
+                self._revoked_tokens.add(self._compute_token_hash(val))
+                try:
+                    unverified = jwt.decode(val, options={"verify_signature": False})
+                    jti = unverified.get("jti")
+                    if jti:
+                        self._revoked_tokens.add(str(jti))
+                except Exception:
+                    pass
+            else:
+                self._revoked_tokens.add(val)
+            self._save_revocations()
+
+        log_security_decision(
+            logger=logger,
+            outcome="ALLOW",
+            reason_code="ALLOW:TOKEN_REVOKED",
+            policy_reference="auth.service.revoke_token",
+            actor_reference=val[:16],
+        )
+
+    def is_token_revoked(self, jti: Optional[str] = None, token: Optional[str] = None) -> bool:
+        """Check if a token or jti is in the revocation ledger."""
+        with self._revocation_lock:
+            if jti and str(jti) in self._revoked_tokens:
+                return True
+            if token and self._compute_token_hash(token) in self._revoked_tokens:
+                return True
+        return False
+
     @property
     def is_production(self) -> bool:
         env_mode = (
@@ -297,21 +369,67 @@ class AuthService:
         )
         return token, expires_at, trusted_roles
 
-    def issue_token(self, actor: str, roles: List[str]) -> tuple:
+    def issue_token(
+        self,
+        actor: str,
+        roles: Optional[List[str]] = None,
+        scopes: Optional[List[str]] = None,
+        expiry_minutes: Optional[int] = None,
+        jti: Optional[str] = None,
+    ) -> tuple:
         """Returns (token, expires_at_iso)."""
         if not actor or not str(actor).strip():
             raise AuthTokenError("Token actor/subject cannot be empty.")
 
-        expires_at = datetime.now(timezone.utc) + timedelta(minutes=self._expiry_minutes)
+        exp_minutes = expiry_minutes if expiry_minutes is not None else self._expiry_minutes
+        expires_at = datetime.now(timezone.utc) + timedelta(minutes=exp_minutes)
+        token_jti = jti or uuid.uuid4().hex
         payload = {
             "sub": str(actor).strip(),
             "roles": roles or [],
+            "scopes": scopes or [],
             "iss": "masterdb-local",
             "aud": "masterdb",
             "exp": expires_at,
             "iat": datetime.now(timezone.utc),
+            "jti": token_jti,
         }
         token = jwt.encode(payload, self._secret_key, algorithm="HS256")
+        return token, expires_at.isoformat()
+
+    def issue_rs256_token(
+        self,
+        actor: str,
+        private_key_pem: str,
+        roles: Optional[List[str]] = None,
+        scopes: Optional[List[str]] = None,
+        expiry_minutes: Optional[int] = None,
+        issuer: str = "masterdb",
+        audience: str = "masterdb",
+        jti: Optional[str] = None,
+    ) -> tuple:
+        """Issues an RS256 token signed by the provided authoritative private key."""
+        if not actor or not str(actor).strip():
+            raise AuthTokenError("Token actor/subject cannot be empty.")
+        if not private_key_pem or not str(private_key_pem).strip():
+            raise AuthTokenError("Private key cannot be empty.")
+
+        exp_minutes = expiry_minutes if expiry_minutes is not None else self._expiry_minutes
+        now = datetime.now(timezone.utc)
+        expires_at = now + timedelta(minutes=exp_minutes)
+        token_jti = jti or uuid.uuid4().hex
+        payload = {
+            "sub": str(actor).strip(),
+            "roles": roles or [],
+            "scopes": scopes or [],
+            "iss": issuer,
+            "aud": audience,
+            "exp": expires_at,
+            "iat": now,
+            "nbf": now - timedelta(seconds=2),
+            "jti": token_jti,
+        }
+        token = jwt.encode(payload, private_key_pem, algorithm="RS256")
         return token, expires_at.isoformat()
 
     def decode_token(self, token: str) -> AuthIdentity:
@@ -344,6 +462,19 @@ class AuthService:
                 raise AuthTokenError(f"Token is invalid or badly signed: {exc}") from exc
             except (TypeError, ValueError) as exc:
                 raise AuthTokenError(f"RS256 public key is invalid: {exc}") from exc
+
+            # Revocation check
+            jti = payload.get("jti")
+            if self.is_token_revoked(jti=jti, token=token):
+                sub_claim = payload.get("sub", "unknown")
+                log_security_decision(
+                    logger=logger,
+                    outcome="DENY",
+                    reason_code="DENY:REVOKED_TOKEN",
+                    policy_reference="auth.service.decode_token",
+                    actor_reference=str(sub_claim),
+                )
+                raise AuthTokenError("Token has been revoked.")
 
             # iat skew validation (>300s in future)
             iat = payload.get("iat")
@@ -388,20 +519,32 @@ class AuthService:
                 raise AuthTokenError(f"Untrusted or invalid token audience: {aud}")
 
             # roles validation
+            # Parse scopes claim
+            raw_scopes = payload.get("scopes") or payload.get("scope") or []
+            if isinstance(raw_scopes, str):
+                parsed_scopes = [s.strip() for s in raw_scopes.split(" ") if s.strip()]
+            elif isinstance(raw_scopes, list):
+                parsed_scopes = [str(s).strip() for s in raw_scopes if str(s).strip()]
+            else:
+                parsed_scopes = []
+
+            # roles validation (either valid roles or valid scopes must be present)
             roles = payload.get("roles")
-            if roles is None or not isinstance(roles, list):
+            if (roles is None or not isinstance(roles, list)) and not parsed_scopes:
                 raise AuthTokenError("Token is missing required roles claim.")
-            valid_roles = [r for r in roles if isinstance(r, str) and r.strip()]
-            if not valid_roles:
+            valid_roles = [r for r in (roles or []) if isinstance(r, str) and r.strip()]
+            if not valid_roles and not parsed_scopes:
                 raise AuthTokenError("Token contains no valid roles.")
 
             is_tantra = iss in ("tantra-sarathi", "masterdb-test-fixture", "masterdb", "masterdb-production")
             return AuthIdentity(
                 actor=sub.strip(),
                 roles=valid_roles,
+                scopes=parsed_scopes,
                 auth_method="RS256",
                 issuer=iss,
                 is_tantra_verified=is_tantra,
+                jti=str(jti) if jti else None,
             )
 
         elif alg == "HS256":
@@ -414,15 +557,39 @@ class AuthService:
             except jwt.InvalidTokenError as exc:
                 raise AuthTokenError("Token is invalid or badly signed.") from exc
 
+            # Revocation check
+            jti = payload.get("jti")
+            if self.is_token_revoked(jti=jti, token=token):
+                sub_claim = payload.get("sub", "unknown")
+                log_security_decision(
+                    logger=logger,
+                    outcome="DENY",
+                    reason_code="DENY:REVOKED_TOKEN",
+                    policy_reference="auth.service.decode_token",
+                    actor_reference=str(sub_claim),
+                )
+                raise AuthTokenError("Token has been revoked.")
+
             sub = payload.get("sub")
             if not sub or not isinstance(sub, str) or not sub.strip():
                 raise AuthTokenError("Token is missing a subject (actor).")
+
+            raw_scopes = payload.get("scopes") or payload.get("scope") or []
+            if isinstance(raw_scopes, str):
+                parsed_scopes = [s.strip() for s in raw_scopes.split(" ") if s.strip()]
+            elif isinstance(raw_scopes, list):
+                parsed_scopes = [str(s).strip() for s in raw_scopes if str(s).strip()]
+            else:
+                parsed_scopes = []
+
             return AuthIdentity(
                 actor=sub.strip(),
                 roles=payload.get("roles", []),
+                scopes=parsed_scopes,
                 auth_method="HS256",
                 issuer=payload.get("iss", "masterdb-local"),
                 is_tantra_verified=False,
+                jti=str(jti) if jti else None,
             )
         else:
             raise AuthTokenError(f"Unsupported algorithm: {alg}")

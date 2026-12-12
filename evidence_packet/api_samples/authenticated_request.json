@@ -1,0 +1,25 @@
+{
+  "target_environment": "MASTERDB Local/Staging Runtime Engine (FastAPI)",
+  "endpoint": "/capabilities/cap-cmo-marketing-intelligence/retrieve",
+  "http_method": "POST",
+  "headers": {
+    "Authorization": "Bearer [REDACTED_AUTHENTICATED_JWT]",
+    "Content-Type": "application/json",
+    "X-Trace-Id": "tr-cmo-handshake-001"
+  },
+  "request_timestamp_utc": "2026-11-17T06:39:43.992Z",
+  "trace_id": "tr-cmo-handshake-001",
+  "execution_id": "exec-cmo-handshake-001",
+  "payload": {
+    "application_id": "CMO_AGENT",
+    "access_token": "grant-5adb4a70837d43[REDACTED]",
+    "request_id": "req-aef56c597db3",
+    "trace_id": "tr-cmo-handshake-001",
+    "execution_id": "exec-cmo-handshake-001",
+    "query_params": {
+      "channel": "search",
+      "min_roas": 2.0,
+      "limit": 5
+    }
+  }
+}

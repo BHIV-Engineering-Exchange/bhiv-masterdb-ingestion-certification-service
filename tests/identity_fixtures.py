@@ -8,6 +8,7 @@
 
 from datetime import datetime, timedelta, timezone
 from typing import Dict, List, Optional
+import uuid
 import jwt
 
 # -----------------------------------------------------------------------------
@@ -64,10 +65,12 @@ TEST_TOKEN_AUDIENCE: str = "masterdb"
 def issue_fixed_test_token(
     actor: str,
     roles: Optional[List[str]] = None,
+    scopes: Optional[List[str]] = None,
     expiry_minutes: int = 120,
     issuer: str = TEST_TOKEN_ISSUER,
     audience: str = TEST_TOKEN_AUDIENCE,
     not_before: Optional[datetime] = None,
+    jti: Optional[str] = None,
 ) -> str:
     now = datetime.now(timezone.utc)
     expires_at = now + timedelta(minutes=expiry_minutes)
@@ -76,11 +79,13 @@ def issue_fixed_test_token(
     payload = {
         "sub": str(actor).strip(),
         "roles": effective_roles,
+        "scopes": scopes or [],
         "iss": issuer,
         "aud": audience,
         "exp": expires_at,
         "iat": now,
         "nbf": not_before if not_before is not None else (now - timedelta(seconds=2)),
+        "jti": jti or uuid.uuid4().hex,
     }
     return jwt.encode(payload, TEST_RSA_PRIVATE_KEY_PEM, algorithm="RS256")
 
@@ -138,3 +143,23 @@ def get_test_token(actor: str = "test-actor", roles: Optional[List[str]] = None)
 def get_test_auth_headers(actor: str = "test-actor", roles: Optional[List[str]] = None) -> Dict[str, str]:
     token = get_test_token(actor=actor, roles=roles)
     return {"Authorization": f"Bearer {token}"}
+
+
+def issue_vana_test_token(
+    actor: str = "vana-service",
+    scopes: Optional[List[str]] = None,
+    expiry_minutes: int = 60,
+    roles: Optional[List[str]] = None,
+    jti: Optional[str] = None,
+) -> str:
+    """Convenience helper to issue a scoped VANA test token."""
+    effective_scopes = scopes if scopes is not None else ["masterdb:capabilities:read"]
+    effective_roles = roles if roles is not None else ["vana-service"]
+    return issue_fixed_test_token(
+        actor=actor,
+        roles=effective_roles,
+        scopes=effective_scopes,
+        expiry_minutes=expiry_minutes,
+        jti=jti,
+    )
+

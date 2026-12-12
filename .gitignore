@@ -25,5 +25,7 @@ shared_data_store/
 
 # Additional patterns from other branch
 .env*
+!.env.dev.example
+!.env.example
 env*
 scratch/

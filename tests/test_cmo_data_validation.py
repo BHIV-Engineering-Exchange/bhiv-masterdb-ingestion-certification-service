@@ -345,3 +345,47 @@ def test_capability_registry_cmo_contract_and_governance():
             retrieve_req=CapabilityRetrieveRequest(application_id="UNAUTHORIZED"),
         )
     assert "Valid access grant required" in str(exc_info.value)
+
+
+def test_cmo_capability_http_retrieval_endpoint_regression(monkeypatch):
+    """Regression test: verify HTTP endpoints for access grant and data retrieval of CMO capability."""
+    monkeypatch.setenv("AUTH_ENTITLED_APPS_CMO_AGENT", "CMO_AGENT,cmo-agent")
+    from tests.identity_fixtures import TEST_RSA_PUBLIC_KEY_PEM, issue_fixed_test_token
+    main.auth_service.public_key_pem = TEST_RSA_PUBLIC_KEY_PEM
+    token = issue_fixed_test_token(actor="cmo-agent", roles=["cmo-agent", "ecosystem-reader"])
+
+    # 1. Access Request
+    req_res = client.post(
+        "/access/request",
+        json={
+            "application_id": "CMO_AGENT",
+            "capability_id": "cap-cmo-marketing-intelligence",
+            "purpose": "marketing_intelligence",
+        },
+        headers={"Authorization": f"Bearer {token}", "X-Trace-Id": "tr-test-cmo-001"},
+    )
+    assert req_res.status_code == 200
+    grant = req_res.json()
+    assert grant["authorized"] is True
+    assert grant["capability_id"] == "cap-cmo-marketing-intelligence"
+
+    # 2. Governed Retrieval via HTTP endpoint
+    ret_res = client.post(
+        "/capabilities/cap-cmo-marketing-intelligence/retrieve",
+        json={
+            "application_id": "CMO_AGENT",
+            "access_token": grant["access_token"],
+            "request_id": grant["request_id"],
+            "trace_id": "tr-test-cmo-001",
+            "query_params": {"channel": "search", "min_roas": 2.0, "limit": 5},
+        },
+        headers={"Authorization": f"Bearer {token}", "X-Trace-Id": "tr-test-cmo-001"},
+    )
+    assert ret_res.status_code == 200
+    payload = ret_res.json()
+    assert payload["contract_version"] == "1.0.0"
+    assert "content_digest_sha256" in payload
+    assert payload["data"]["record_count"] == 3
+    assert len(payload["data"]["records"]) == 3
+    assert all(r["channel"] == "search" for r in payload["data"]["records"])
+
