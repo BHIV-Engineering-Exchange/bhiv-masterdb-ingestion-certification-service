@@ -7,6 +7,7 @@ import hmac
 import json
 import logging
 import os
+import re
 import secrets
 import threading
 import time
@@ -267,11 +268,11 @@ class AuthService:
             return ["bhiv-admin", "operator", "admin", "ingest:operator", "bcaes-editor"]
 
         # 1. Environment variable override for specific actor, e.g. AUTH_ROLES_KAVY="operator,ingest:relationaldb"
-        env_key = f"AUTH_ROLES_{actor_clean.upper().replace('-', '_')}"
+        env_key = f"AUTH_ROLES_{re.sub(r'[^A-Za-z0-9_]', '_', actor_clean).upper()}"
         if os.environ.get(env_key):
             assigned = [r.strip() for r in os.environ[env_key].split(",") if r.strip()]
             # Privileged roles cannot be granted via actor-name environment mapping without admin credentials
-            safe_roles = [r for r in assigned if r not in {"bhiv-admin", "admin"}]
+            safe_roles = [r for r in assigned if r not in {"bhiv-admin", "admin", "ADMIN"}]
             if safe_roles:
                 return safe_roles
 

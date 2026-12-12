@@ -112,6 +112,14 @@ def _ensure_test_auth_env(monkeypatch):
     monkeypatch.setenv("AUTH_ENTITLED_APPS_VANA_TESTER", "vana-tester")
     monkeypatch.setenv("AUTH_ENTITLED_APPS_TANTRA_EXECUTION", "app-tantra-gated-bridge,app-tantra-original")
     monkeypatch.setenv("AUTH_ENTITLED_APPS_DOMAIN_TESTER", "APP-EDUCATION,APP-ROBOTICS,APP-XR")
+    # Explicit server-side read roles for MasterDBTestConsumer test actors (requires masterdb:capabilities:read)
+    monkeypatch.setenv("AUTH_ROLES_MASTERDB_TEST_CONSUMER", "ecosystem-reader,viewer")
+    monkeypatch.setenv("AUTH_ROLES_FIN", "ecosystem-reader,viewer")
+    monkeypatch.setenv("AUTH_ROLES_BHARAT_MALA", "ecosystem-reader,viewer")
+    monkeypatch.setenv("AUTH_ROLES_MARINE", "ecosystem-reader,viewer")
+    monkeypatch.setenv("AUTH_ROLES_BHARAT_MALA_APP", "ecosystem-reader,viewer")
+    monkeypatch.setenv("AUTH_ROLES_VANA_FIN_APP", "ecosystem-reader,viewer")
+    monkeypatch.setenv("AUTH_ROLES_MARINE_INTEL_APP", "ecosystem-reader,viewer")
 
 
 @pytest.fixture(autouse=True)
