@@ -2,11 +2,17 @@
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.security import HTTPBearer
 from pydantic import BaseModel, ConfigDict, Field
 
 from security.middleware import JWTVerificationError, ProductionIdentity, RS256JWTVerifier
 
-router = APIRouter(prefix="/production", tags=["production"])
+_bearer_scheme = HTTPBearer(auto_error=False)
+router = APIRouter(
+    prefix="/production",
+    tags=["production"],
+    dependencies=[Depends(_bearer_scheme)],
+)
 
 
 def _get_identity(request: Request) -> ProductionIdentity:

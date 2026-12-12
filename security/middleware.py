@@ -98,20 +98,82 @@ class RS256JWTVerifier:
             format=serialization.PublicFormat.SubjectPublicKeyInfo,
         ).decode("utf-8")
 
+    @property
+    def is_production(self) -> bool:
+        env_mode = (
+            os.environ.get("ENVIRONMENT")
+            or os.environ.get("APP_ENV")
+            or os.environ.get("MASTERDB_ENV")
+            or ""
+        ).strip().lower()
+        return env_mode in ("production", "prod")
+
     def verify(self, token: str) -> Dict[str, Any]:
+        if not token or not str(token).strip():
+            raise JWTVerificationError("Token is invalid or badly signed.")
+
+        try:
+            unverified_header = jwt.get_unverified_header(token)
+        except jwt.InvalidTokenError as exc:
+            raise JWTVerificationError("Token is invalid or badly signed.") from exc
+        if unverified_header.get("alg") != "RS256":
+            raise JWTVerificationError("Token is invalid or badly signed.")
+
         try:
             payload = jwt.decode(
                 token,
                 load_rsa_public_key(self._public_key),
                 algorithms=["RS256"],
-                options={"require": ["exp", "sub", "jti"]},
+                options={"require": ["exp", "sub", "jti"], "verify_aud": False, "verify_nbf": True},
             )
         except jwt.ExpiredSignatureError as exc:
             raise JWTVerificationError("Token has expired.") from exc
+        except jwt.ImmatureSignatureError as exc:
+            raise JWTVerificationError(f"Token is not yet valid (nbf/iat): {exc}") from exc
         except jwt.InvalidTokenError as exc:
             raise JWTVerificationError("Token is invalid or badly signed.") from exc
         except (TypeError, ValueError) as exc:
             raise JWTVerificationError(f"RS256 public key is invalid: {exc}") from exc
+
+        sub = payload.get("sub")
+        if not isinstance(sub, str) or not sub.strip():
+            raise JWTVerificationError("Token is missing a valid subject (sub).")
+
+        if "iss" in payload:
+            iss = payload.get("iss")
+            if not isinstance(iss, str) or not iss.strip():
+                raise JWTVerificationError("Untrusted or missing token issuer.")
+            if self.is_production and iss == "masterdb-test-fixture":
+                raise JWTVerificationError("Test token issuer 'masterdb-test-fixture' is prohibited in production mode.")
+            env_issuers = [x.strip() for x in (os.environ.get("AUTH_ISSUER") or "").split(",") if x.strip()]
+            allowed_issuers = set(env_issuers) if env_issuers else {
+                "tantra-sarathi", "masterdb", "masterdb-production"
+            }
+            if not env_issuers and not self.is_production:
+                allowed_issuers.update({"masterdb-test-fixture", "masterdb-local"})
+            if self.is_production:
+                allowed_issuers.discard("masterdb-test-fixture")
+            if iss not in allowed_issuers:
+                raise JWTVerificationError(f"Untrusted token issuer: {iss}")
+
+        if "aud" in payload:
+            aud = payload.get("aud")
+            if isinstance(aud, str):
+                aud_list = [aud] if aud.strip() else []
+            elif isinstance(aud, list) and all(isinstance(item, str) and item.strip() for item in aud):
+                aud_list = aud
+            else:
+                raise JWTVerificationError("Token audience claim must be a string or a list of strings.")
+            if not aud_list:
+                raise JWTVerificationError("Token audience claim cannot be empty.")
+            env_aud_value = os.environ.get("AUTH_JWT_AUDIENCE") or os.environ.get("AUTH_AUDIENCE") or ""
+            env_aud = [x.strip() for x in env_aud_value.split(",") if x.strip()]
+            allowed_audiences = set(env_aud) if env_aud else {
+                "masterdb", "tantra-bridge", "masterdb-production"
+            }
+            if not any(a in allowed_audiences for a in aud_list):
+                raise JWTVerificationError(f"Untrusted or invalid token audience: {aud}")
+
         return payload
 
 
@@ -140,7 +202,9 @@ class SecurityMiddleware(BaseHTTPMiddleware):
         if not auth_header.lower().startswith("bearer "):
             return _error_response(request, 401, "auth_error", "Missing bearer token.")
 
-        token = auth_header.split(" ", 1)[1]
+        token = auth_header.split(" ", 1)[1].strip()
+        if not token:
+            return _error_response(request, 401, "auth_error", "Missing bearer token.")
         try:
             payload = self.verifier.verify(token)
         except JWTVerificationError as exc:
