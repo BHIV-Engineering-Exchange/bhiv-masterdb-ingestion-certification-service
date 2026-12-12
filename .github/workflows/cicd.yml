@@ -177,58 +177,49 @@ jobs:
 
           echo ".env generated successfully."
           
-       - name: Validate production authentication configuration
-         shell: bash
-         run: |
-           set -euo pipefail
+      - name: Validate production authentication configuration
+        shell: bash
+        run: |
+          set -euo pipefail
 
-           python3 - <<'PY'
-           from pathlib import Path
+          python3 - <<'PYCODE'
+          from pathlib import Path
 
-           config = {}
-           for line in Path(".env").read_text().splitlines():
-               line = line.strip()
-
-               if not line or line.startswith("#"):
-               continue
-
-               if "=" in line:
+          config = {}
+          for line in Path(".env").read_text().splitlines():
+              line = line.strip()
+              if not line or line.startswith("#"):
+                  continue
+              if "=" in line:
                   key, value = line.split("=", 1)
                   config[key.strip()] = value.strip().strip('"').strip("'")
 
-           errors = []
+          errors = []
+          required = [
+              "ENVIRONMENT",
+              "JWT_ALGORITHM",
+              "AUTH_JWT_SECRET",
+              "AUTH_ISSUER",
+              "AUTH_JWT_AUDIENCE",
+          ]
+          for key in required:
+              if not config.get(key):
+                  errors.append(f"{key} is missing")
 
-           required = [
-               "ENVIRONMENT",
-               "JWT_ALGORITHM",
-               "AUTH_JWT_SECRET",
-               "AUTH_ISSUER",
-               "AUTH_JWT_AUDIENCE",
-           ]
+          if config.get("ENVIRONMENT", "").lower() != "production":
+              errors.append("ENVIRONMENT must be production")
+          if config.get("JWT_ALGORITHM", "").upper() != "RS256":
+              errors.append("JWT_ALGORITHM must be RS256")
+          if not (config.get("AUTH_JWT_PUBLIC_KEY") or config.get("AUTH_JWT_PUBLIC_KEY_PATH")):
+              errors.append("RS256 public key configuration is missing")
 
-           for key in required:
-               if not config.get(key):
-               errors.append(f"{key} is missing")
-
-           if config.get("ENVIRONMENT", "").lower() != "production":
-                errors.append("ENVIRONMENT must be production")
-
-           if config.get("JWT_ALGORITHM", "").upper() != "RS256":
-                errors.append("JWT_ALGORITHM must be RS256")
-
-           if not (
-               config.get("AUTH_JWT_PUBLIC_KEY")
-               or config.get("AUTH_JWT_PUBLIC_KEY_PATH")
-           ):
-               errors.append("RS256 public key configuration is missing")
-
-           if errors:
+          if errors:
               for error in errors:
                   print(f"ERROR: {error}")
               raise SystemExit(1)
 
-           print("Production authentication configuration validated.")
-           PY
+          print("Production authentication configuration validated.")
+          PYCODE
 
       # --------------------------------------------------------
       # CREATE PRODUCTION COMPOSE
