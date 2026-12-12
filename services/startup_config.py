@@ -219,6 +219,25 @@ def validate_configuration() -> Dict[str, Any]:
     report["RATE_LIMIT_MAX_REQUESTS"] = {"value": rate_max, "valid": rate_valid}
     report["RATE_LIMIT_WINDOW_SECONDS"] = {"value": rate_window, "valid": rate_valid}
 
+    # TANTRA RS256, entitlement, and Pravesh SSO presence-only checks (never expose secrets/keys)
+    report["ENVIRONMENT"] = {"set": bool(env_mode), "is_production": is_production}
+    jwt_alg = (os.environ.get("JWT_ALGORITHM") or "RS256").strip().upper()
+    report["JWT_ALGORITHM"] = {"set": bool(os.environ.get("JWT_ALGORITHM")), "algorithm": jwt_alg}
+    pub_key_set = bool((os.environ.get("AUTH_JWT_PUBLIC_KEY") or "").strip())
+    pub_key_path = os.environ.get("AUTH_JWT_PUBLIC_KEY_PATH")
+    report["AUTH_JWT_PUBLIC_KEY"] = {"set": pub_key_set}
+    report["AUTH_JWT_PUBLIC_KEY_PATH"] = {"set": bool(pub_key_path), "exists": bool(pub_key_path and os.path.exists(pub_key_path))}
+    report["AUTH_ISSUER"] = {"set": bool(os.environ.get("AUTH_ISSUER"))}
+    report["AUTH_JWT_AUDIENCE"] = {"set": bool(os.environ.get("AUTH_JWT_AUDIENCE") or os.environ.get("AUTH_AUDIENCE"))}
+    report["AUTH_ENTITLED_APPS_TANTRA_SARATHI_READER"] = {
+        "set": bool(os.environ.get("AUTH_ENTITLED_APPS_TANTRA_SARATHI_READER"))
+    }
+    pravesh_url = os.environ.get("PRAVESH_AUTH_API_URL") or os.environ.get("AUTH_API_URL")
+    report["PRAVESH_AUTH_API_URL"] = {
+        "set": bool(pravesh_url),
+        "format": _url_status(pravesh_url) if pravesh_url else "not_set",
+    }
+
     return report
 
 

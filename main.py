@@ -3,6 +3,7 @@ import os
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+from uuid import uuid4
 from dotenv import load_dotenv
 
 
@@ -182,6 +183,12 @@ from services.bucket_client import BucketClient, BucketUnavailableError
 
 from api.production import router as production_router
 from api.pravah import router as pravah_router
+from api.vajra import router as vajra_router
+from api.governance import router as governance_router
+from api.governance_review import router as governance_review_router
+from governance.security.middleware import SecurityError as GovernanceSecurityError
+from services.vajra.schema import resolve_vajra_database_url
+from services.vajra.service import VajraRepositoryService
 from security.middleware import ReplayMitigationTable, RS256JWTVerifier, SecurityMiddleware
 from services.crypto_audit_emitter import CryptoAuditEmitter
 from services.pravah_ledger import PravahReplayLedger
@@ -303,6 +310,34 @@ app.state.replay_table = production_replay_table
 app.state.audit_emitter = production_audit_emitter
 app.include_router(production_router)
 
+
+_GOVERNANCE_V1_PREFIXES = (
+    "/api/v1/health",
+    "/api/v1/governance",
+    "/api/v1/convergence",
+    "/api/v1/semantic",
+    "/api/v1/pravah",
+    "/api/v1/masterdb",
+    "/api/v1/integration",
+    "/api/v1/review",
+)
+
+
+def _is_governance_v1_path(path: str) -> bool:
+    return path.startswith(_GOVERNANCE_V1_PREFIXES)
+
+
+@app.middleware("http")
+async def request_id_middleware(request: Request, call_next):
+    request_id = uuid4().hex
+    request.state.request_id = request_id
+    response = await call_next(request)
+    response.headers["X-Request-ID"] = request_id
+    if _is_governance_v1_path(request.url.path) and "X-Trace-ID" not in response.headers:
+        response.headers["X-Trace-ID"] = request_id
+    return response
+
+
 pravah_ledger = PravahReplayLedger()
 pravah_state_machine = PravahStateMachine()
 event_pipeline = EventPipeline(
@@ -314,6 +349,9 @@ app.state.pravah_ledger = pravah_ledger
 app.state.pravah_state_machine = pravah_state_machine
 app.state.event_pipeline = event_pipeline
 app.include_router(pravah_router)
+app.include_router(vajra_router)
+app.include_router(governance_router)
+app.include_router(governance_review_router)
 
 logger = logging.getLogger("masterdb")
 if not logger.handlers:
@@ -361,10 +399,31 @@ def _error_body(request: Request, error_type: str, message: str) -> Dict[str, An
 
 @app.exception_handler(HTTPException)
 async def http_exception_handler(request: Request, exc: HTTPException) -> JSONResponse:
-    logger.warning("HTTPException %s at %s: %s", exc.status_code, request.url.path, exc.detail)
+    req_id = getattr(request.state, "request_id", "unavailable")
+    logger.warning(
+        "HTTPException request_id=%s %s at %s: %s",
+        req_id,
+        exc.status_code,
+        request.url.path,
+        exc.detail,
+    )
+    if _is_governance_v1_path(request.url.path):
+        return JSONResponse(
+            status_code=exc.status_code,
+            content={
+                "status": "error",
+                "error_type": "HTTPException",
+                "status_code": exc.status_code,
+                "detail": exc.detail,
+                "trace_id": req_id,
+                "path": request.url.path,
+            },
+            headers={"X-Request-ID": req_id, "X-Trace-ID": req_id},
+        )
     return JSONResponse(
         status_code=exc.status_code,
         content=_error_body(request, "http_error", exc.detail),
+        headers={"X-Request-ID": req_id},
     )
 
 
@@ -375,10 +434,50 @@ from fastapi.exceptions import RequestValidationError
 async def validation_exception_handler(request: Request, exc: RequestValidationError) -> JSONResponse:
     logger.warning("Validation error at %s: %s", request.url.path, exc.errors())
     errors = exc.errors()
+    if _is_governance_v1_path(request.url.path):
+        req_id = getattr(request.state, "request_id", "unavailable")
+        formatted_errors = [
+            {
+                "field": " -> ".join(str(loc) for loc in err.get("loc", [])),
+                "message": err.get("msg", "Schema validation failure"),
+                "type": err.get("type", "value_error"),
+            }
+            for err in errors
+        ]
+        return JSONResponse(
+            status_code=422,
+            content={
+                "status": "error",
+                "error_type": "SchemaValidationError",
+                "status_code": 422,
+                "detail": "Inbound request schema violated MasterDB contract specifications.",
+                "validation_errors": formatted_errors,
+                "path": request.url.path,
+            },
+            headers={"X-Request-ID": req_id, "X-Trace-ID": req_id},
+        )
     msg = "; ".join(f"{'.'.join(str(loc) for loc in err.get('loc', []))}: {err.get('msg')}" for err in errors)
     return JSONResponse(
         status_code=422,
         content=_error_body(request, "validation_error", msg or "Request validation failed."),
+    )
+
+
+@app.exception_handler(GovernanceSecurityError)
+async def governance_security_error_handler(request: Request, exc: GovernanceSecurityError) -> JSONResponse:
+    req_id = getattr(request.state, "request_id", "unavailable")
+    logger.warning("GovernanceSecurityError [%s] at %s: %s", exc.status_code, request.url.path, exc.message)
+    return JSONResponse(
+        status_code=exc.status_code,
+        content={
+            "status": "error",
+            "error_type": type(exc).__name__,
+            "status_code": exc.status_code,
+            "detail": exc.message,
+            "trace_id": req_id,
+            "path": request.url.path,
+        },
+        headers={"X-Request-ID": req_id, "X-Trace-ID": req_id},
     )
 
 
@@ -394,6 +493,20 @@ async def permission_error_handler(request: Request, exc: PermissionError) -> JS
 @app.exception_handler(Exception)
 async def unhandled_exception_handler(request: Request, exc: Exception) -> JSONResponse:
     logger.error("Unhandled exception at %s: %s", request.url.path, exc, exc_info=True)
+    if _is_governance_v1_path(request.url.path):
+        req_id = getattr(request.state, "request_id", "unavailable")
+        return JSONResponse(
+            status_code=500,
+            content={
+                "status": "error",
+                "error_type": "InternalServerError",
+                "status_code": 500,
+                "detail": "An internal boundary error occurred.",
+                "trace_id": req_id,
+                "path": request.url.path,
+            },
+            headers={"X-Request-ID": req_id, "X-Trace-ID": req_id},
+        )
     return JSONResponse(
         status_code=500,
         content=_error_body(request, "internal_error", "An unexpected error occurred."),
@@ -526,6 +639,15 @@ def _sql_store(subdir: str):
     if not _DATABASE_URL:
         return None
     return SqlArtifactStore(_DATABASE_URL, store_name=subdir)
+
+
+_vajra_db_url = resolve_vajra_database_url(
+    database_url=_DATABASE_URL,
+    storage_dir=_STORAGE_ROOT,
+    is_production=_IS_PRODUCTION,
+)
+vajra_service = VajraRepositoryService(database_url=_vajra_db_url)
+app.state.vajra_service = vajra_service
 
 
 earthquake_observation_service = EarthquakeObservationService(
@@ -2218,6 +2340,18 @@ def ready() -> JSONResponse:
         except Exception as exc:  # noqa: BLE001
             checks["persistence"] = f"error: {exc}"
             ok = False
+
+    try:
+        vajra_svc = getattr(app.state, "vajra_service", None)
+        if vajra_svc is None:
+            checks["vajra_db"] = "error: vajra_service is not initialized"
+            ok = False
+        else:
+            vajra_svc.ping()
+            checks["vajra_db"] = "ok"
+    except Exception as exc:  # noqa: BLE001 - readiness probe, report any failure
+        checks["vajra_db"] = f"error: {exc}"
+        ok = False
 
     status_code = 200 if ok else 503
     return JSONResponse(status_code=status_code, content={"status": "ok" if ok else "degraded", "checks": checks})
