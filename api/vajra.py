@@ -93,13 +93,40 @@ def _is_admin_or_operator(identity: AuthIdentity) -> bool:
     )
 
 
+def _resolve_verified_pravesh_username(request: Optional[Request], svc: VajraRepositoryService) -> Optional[str]:
+    """Resolve an independently verified Pravesh SSO username from X-Pravesh-Token if provided."""
+    if request is None:
+        return None
+    pravesh_token = (request.headers.get("X-Pravesh-Token") or "").strip()
+    if not pravesh_token:
+        return None
+    sso_adapter = getattr(request.app.state, "pravesh_sso_adapter", None) or HttpPraveshSSOAdapter()
+    try:
+        claims = sso_adapter.verify_sso_assertion(pravesh_token)
+        synced = svc.sync_sso_user(claims)
+        return (synced.get("user") or {}).get("username")
+    except (VajraAuthenticationError, VajraExternalDependencyUnavailableError):
+        return None
+
+
 def _require_owner_or_admin(
     identity: AuthIdentity,
     target_user_id: str,
     svc: VajraRepositoryService,
+    request: Optional[Request] = None,
 ) -> Dict[str, Any]:
     user = svc.get_user(target_user_id)
-    if not _is_admin_or_operator(identity) and user["username"] != identity.actor:
+    if _is_admin_or_operator(identity):
+        return user
+    if identity.is_service_identity:
+        verified_sso_user = _resolve_verified_pravesh_username(request, svc)
+        if verified_sso_user and user["username"] == verified_sso_user:
+            return user
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="DENY:USER_IDENTITY_REQUIRED",
+        )
+    if user["username"] != identity.actor:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="DENY:OWNERSHIP_REQUIRED",
@@ -215,7 +242,7 @@ def get_vajra_user(
 ) -> Dict[str, Any]:
     svc = _get_vajra_service(request)
     try:
-        return _require_owner_or_admin(identity, user_id, svc)
+        return _require_owner_or_admin(identity, user_id, svc, request=request)
     except VajraNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
 
@@ -228,7 +255,7 @@ def create_vajra_wallet(
 ) -> Dict[str, Any]:
     svc = _get_vajra_service(request)
     try:
-        _require_owner_or_admin(identity, body.user_id, svc)
+        _require_owner_or_admin(identity, body.user_id, svc, request=request)
         return svc.create_wallet(body)
     except VajraNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
@@ -249,7 +276,7 @@ def get_vajra_wallet(
     svc = _get_vajra_service(request)
     try:
         wallet = svc.get_wallet(wallet_id)
-        _require_owner_or_admin(identity, wallet["user_id"], svc)
+        _require_owner_or_admin(identity, wallet["user_id"], svc, request=request)
         return wallet
     except VajraNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
@@ -263,7 +290,7 @@ def list_user_wallets(
 ) -> Dict[str, Any]:
     svc = _get_vajra_service(request)
     try:
-        _require_owner_or_admin(identity, user_id, svc)
+        _require_owner_or_admin(identity, user_id, svc, request=request)
     except VajraNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     return {"wallets": svc.list_wallets_for_user(user_id)}
@@ -277,7 +304,7 @@ def create_vajra_transaction(
 ) -> Dict[str, Any]:
     svc = _get_vajra_service(request)
     try:
-        _require_owner_or_admin(identity, body.user_id, svc)
+        _require_owner_or_admin(identity, body.user_id, svc, request=request)
         return svc.create_transaction(body)
     except VajraNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
@@ -312,7 +339,12 @@ def list_vajra_transactions(
     svc = _get_vajra_service(request)
     scoped_user_id: Optional[str] = None
     if not _is_admin_or_operator(identity):
-        caller = svc.get_user_by_username(identity.actor)
+        lookup_username = (
+            _resolve_verified_pravesh_username(request, svc)
+            if identity.is_service_identity
+            else identity.actor
+        )
+        caller = svc.get_user_by_username(lookup_username) if lookup_username else None
         if caller is None:
             return {"transactions": []}
         scoped_user_id = caller["id"]
@@ -342,7 +374,7 @@ def get_vajra_transaction(
     svc = _get_vajra_service(request)
     try:
         tx = svc.get_transaction(tx_id)
-        _require_owner_or_admin(identity, tx["user_id"], svc)
+        _require_owner_or_admin(identity, tx["user_id"], svc, request=request)
         return tx
     except VajraNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc

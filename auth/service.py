@@ -17,7 +17,19 @@ import uuid
 import jwt
 
 from auth.models import AuthIdentity
-from security.public_key import load_rsa_public_key, normalize_rsa_public_key_text
+from auth.sarathi_registry import POLICY_OPERATION_MAP, SarathiAuthorizationError, SarathiCallerRegistry
+from auth.sarathi_replay import (
+    SarathiReplayError,
+    SarathiReplayStorageError,
+    SarathiReplayStore,
+    get_sarathi_replay_store,
+)
+from security.public_key import (
+    load_rsa_public_key,
+    normalize_rsa_public_key_text,
+    parse_pinned_ed25519_keys,
+    validate_sarathi_kid,
+)
 
 logger = logging.getLogger("masterdb.auth")
 
@@ -25,15 +37,29 @@ logger = logging.getLogger("masterdb.auth")
 # Configuration – algorithm selection (environment controlled)
 # ---------------------------------------------------------------------------
 _JWT_ALGORITHM = os.getenv("JWT_ALGORITHM", "RS256").upper()
+_ALLOWED_SINGLE_ALGORITHMS = {"RS256", "EDDSA", "HS256"}
 
-if _JWT_ALGORITHM not in ("RS256", "HS256"):
-    raise RuntimeError(f"Unsupported JWT_ALGORITHM={_JWT_ALGORITHM}")
+
+def _parse_configured_algorithms(raw_alg: Optional[str]) -> set:
+    text = (raw_alg or "RS256").strip().upper()
+    parts = [p.strip() for p in text.split(",") if p.strip()]
+    if not parts or any(p not in _ALLOWED_SINGLE_ALGORITHMS for p in parts):
+        raise RuntimeError(f"Unsupported JWT_ALGORITHM={raw_alg}")
+    return set(parts)
+
+
+_CONFIGURED_ALGORITHMS = _parse_configured_algorithms(_JWT_ALGORITHM)
 
 # The constant used by the rest of the module – we keep the old name for backward
 # compatibility but force it to reflect the configured algorithm.
 _ALGORITHM = _JWT_ALGORITHM
 
 _DEFAULT_EXPIRY_MINUTES = 60
+_SARATHI_DEFAULT_ISSUER = "https://sarathi.bhiv.internal/authority"
+_SARATHI_DEFAULT_AUDIENCE = "masterdb"
+_SARATHI_MAX_LIFETIME_SECONDS = 60
+_SARATHI_LEEWAY_SECONDS = 5
+_SAFE_TRACE_ID_RE = re.compile(r"^[A-Za-z0-9._:/-]{1,128}$")
 
 
 class AuthTokenError(Exception):
@@ -88,6 +114,11 @@ class AuthService:
         secret_key: Optional[str] = None,
         expiry_minutes: Optional[int] = None,
         public_key_pem: Optional[str] = None,
+        sarathi_pinned_keys: Optional[str] = None,
+        sarathi_issuer: Optional[str] = None,
+        sarathi_audience: Optional[str] = None,
+        sarathi_registry: Optional[SarathiCallerRegistry] = None,
+        sarathi_replay_store: Optional[SarathiReplayStore] = None,
     ) -> None:
         self._public_key_pem = public_key_pem
         if not self._public_key_pem:
@@ -122,22 +153,57 @@ class AuthService:
 
         # 2. Enforce production rejects HS256 configuration
         configured_alg = os.environ.get("JWT_ALGORITHM")
-        if is_production and configured_alg and configured_alg.strip().upper() == "HS256":
-            raise RuntimeError("Production environment must use RS256 algorithm for JWTs")
+        configured_algs = _parse_configured_algorithms(configured_alg) if configured_alg else {"RS256"}
+        if is_production and "HS256" in configured_algs:
+            raise RuntimeError("Production environment must use RS256 or EdDSA algorithm for JWTs")
 
-        # 3. Enforce production has an authoritative RS256 public key
+        # 2b. Load Sarathi EdDSA pinned keys, issuer, audience, caller registry, and replay store
+        self._sarathi_issuer = (
+            sarathi_issuer or os.environ.get("AUTH_SARATHI_ISSUER") or _SARATHI_DEFAULT_ISSUER
+        ).strip()
+        self._sarathi_audience = (
+            sarathi_audience or os.environ.get("AUTH_SARATHI_AUDIENCE") or _SARATHI_DEFAULT_AUDIENCE
+        ).strip()
+
+        raw_sarathi_keys = sarathi_pinned_keys
+        if not raw_sarathi_keys:
+            raw_sarathi_keys = (os.environ.get("AUTH_SARATHI_PINNED_KEYS") or "").strip()
+            if not raw_sarathi_keys:
+                sarathi_keys_path = (os.environ.get("AUTH_SARATHI_PINNED_KEYS_PATH") or "").strip()
+                if sarathi_keys_path and os.path.exists(sarathi_keys_path):
+                    with open(sarathi_keys_path, "r", encoding="utf-8") as fh:
+                        raw_sarathi_keys = fh.read().strip()
+
+        try:
+            self._sarathi_pinned_keys = parse_pinned_ed25519_keys(raw_sarathi_keys)
+        except ValueError as exc:
+            raise RuntimeError(f"Authoritative Sarathi Ed25519 pinned keys are invalid: {exc}") from exc
+
+        sarathi_flag = (os.environ.get("AUTH_SARATHI_ENABLED") or "").strip().lower() in ("1", "true", "yes")
+        self._sarathi_enabled = bool(
+            "EDDSA" in configured_algs or sarathi_flag or self._sarathi_pinned_keys
+        )
+
+        self._sarathi_registry = sarathi_registry if sarathi_registry is not None else SarathiCallerRegistry.from_env()
+        self._sarathi_replay_store = sarathi_replay_store
+
+        # 3. Enforce production has authoritative asymmetric public key(s)
         if is_production:
-            if not self._public_key_pem:
-                raise RuntimeError("AUTH_JWT_PUBLIC_KEY or AUTH_JWT_PUBLIC_KEY_PATH must be configured in production mode.")
-            try:
-                validate_rsa_public_key(self._public_key_pem)
-            except RuntimeError as exc:
-                msg = str(exc).lower()
-                if "insufficient" in msg or "2048" in msg:
-                    raise RuntimeError(f"Authoritative RS256 public key has insufficient key size: {exc}") from exc
-                raise RuntimeError(f"Authoritative RS256 public key is malformed or invalid: {exc}") from exc
-            except Exception as exc:
-                raise RuntimeError(f"Authoritative RS256 public key is malformed or invalid: {exc}") from exc
+            if "RS256" in configured_algs:
+                if not self._public_key_pem:
+                    raise RuntimeError("AUTH_JWT_PUBLIC_KEY or AUTH_JWT_PUBLIC_KEY_PATH must be configured in production mode.")
+                try:
+                    validate_rsa_public_key(self._public_key_pem)
+                except RuntimeError as exc:
+                    msg = str(exc).lower()
+                    if "insufficient" in msg or "2048" in msg:
+                        raise RuntimeError(f"Authoritative RS256 public key has insufficient key size: {exc}") from exc
+                    raise RuntimeError(f"Authoritative RS256 public key is malformed or invalid: {exc}") from exc
+                except Exception as exc:
+                    raise RuntimeError(f"Authoritative RS256 public key is malformed or invalid: {exc}") from exc
+
+            if ("EDDSA" in configured_algs or sarathi_flag) and not self._sarathi_pinned_keys:
+                raise RuntimeError("AUTH_SARATHI_PINNED_KEYS or AUTH_SARATHI_PINNED_KEYS_PATH must be configured when EdDSA is enabled in production.")
 
         if secret_key is not None:
             if not str(secret_key).strip():
@@ -434,7 +500,162 @@ class AuthService:
         token = jwt.encode(payload, private_key_pem, algorithm="RS256")
         return token, expires_at.isoformat()
 
-    def decode_token(self, token: str) -> AuthIdentity:
+    def _get_replay_store(self) -> SarathiReplayStore:
+        if self._sarathi_replay_store is not None:
+            return self._sarathi_replay_store
+        return get_sarathi_replay_store()
+
+    @staticmethod
+    def _validate_safe_identifier(value: Any, field_name: str) -> Optional[str]:
+        if value is None:
+            return None
+        if not isinstance(value, str) or not _SAFE_TRACE_ID_RE.fullmatch(value):
+            raise AuthTokenError(f"Invalid characters or length in {field_name}.")
+        return value
+
+    def _decode_sarathi_eddsa_token(
+        self,
+        token: str,
+        unverified_header: Dict[str, Any],
+        required_policy: Optional[str] = None,
+        required_operation: Optional[str] = None,
+        is_write: bool = False,
+        consume_replay: bool = True,
+        now: Optional[float] = None,
+    ) -> AuthIdentity:
+        if not self._sarathi_enabled or not self._sarathi_pinned_keys:
+            raise AuthTokenError("Sarathi EdDSA authentication is not configured.")
+
+        raw_kid = unverified_header.get("kid")
+        try:
+            kid = validate_sarathi_kid(raw_kid)
+        except ValueError as exc:
+            raise AuthTokenError(f"Sarathi token kid is missing or invalid: {exc}") from exc
+
+        pinned_key = self._sarathi_pinned_keys.get(kid)
+        if pinned_key is None:
+            raise AuthTokenError(f"Unknown Sarathi signing key kid: {kid}")
+
+        try:
+            payload = jwt.decode(
+                token,
+                pinned_key,
+                algorithms=["EdDSA"],
+                issuer=self._sarathi_issuer,
+                audience=self._sarathi_audience,
+                leeway=_SARATHI_LEEWAY_SECONDS,
+                options={
+                    "require": ["exp", "nbf", "iat", "iss", "aud", "jti", "sub"],
+                    "verify_exp": False,
+                    "verify_nbf": False,
+                },
+            )
+        except jwt.InvalidTokenError as exc:
+            raise AuthTokenError(f"Sarathi token is invalid or badly signed: {exc}") from exc
+
+        try:
+            iat = float(payload["iat"])
+            nbf = float(payload["nbf"])
+            exp = float(payload["exp"])
+        except (TypeError, ValueError, KeyError) as exc:
+            raise AuthTokenError("Sarathi token timestamps are invalid.") from exc
+
+        if nbf != iat:
+            raise AuthTokenError("Sarathi token nbf must equal iat.")
+        if exp <= iat or (exp - iat) > _SARATHI_MAX_LIFETIME_SECONDS:
+            raise AuthTokenError("Sarathi token lifetime exceeds 60 seconds or is non-positive.")
+
+        check_now = time.time() if now is None else float(now)
+        if not (nbf - _SARATHI_LEEWAY_SECONDS <= check_now <= exp + _SARATHI_LEEWAY_SECONDS):
+            raise AuthTokenError("Sarathi token is expired or not yet valid.")
+
+        sub = payload.get("sub")
+        jti = payload.get("jti")
+        if not isinstance(sub, str) or not sub.strip():
+            raise AuthTokenError("Sarathi token is missing a valid decision sub.")
+        if not isinstance(jti, str) or not jti.strip():
+            raise AuthTokenError("Sarathi token is missing a valid jti.")
+
+        if payload.get("sarathi:verdict") != "ALLOW":
+            raise AuthTokenError("Sarathi token verdict must be exactly ALLOW.")
+
+        trace_id = self._validate_safe_identifier(payload.get("sarathi:trace_id"), "sarathi:trace_id")
+        execution_id = self._validate_safe_identifier(payload.get("sarathi:execution_id"), "sarathi:execution_id")
+
+        if self.is_token_revoked(jti=jti, token=token):
+            log_security_decision(
+                logger=logger,
+                outcome="DENY",
+                reason_code="DENY:REVOKED_TOKEN",
+                policy_reference="auth.service._decode_sarathi_eddsa_token",
+                actor_reference=str(payload.get("sarathi:evaluator_id") or "unknown"),
+            )
+            raise AuthTokenError("Token has been revoked.")
+
+        evaluator_id = payload.get("sarathi:evaluator_id")
+        policy_ref = payload.get("sarathi:policy_reference")
+        try:
+            caller = self._sarathi_registry.authorize_caller(
+                evaluator_id=evaluator_id,
+                policy_reference=policy_ref,
+                required_policy=required_policy,
+                required_operation=required_operation,
+            )
+        except SarathiAuthorizationError as exc:
+            raise AuthTokenError(str(exc)) from exc
+
+        effective_is_write = bool(
+            is_write or POLICY_OPERATION_MAP.get(str(policy_ref).strip(), {}).get("is_write", False)
+        )
+        if consume_replay:
+            try:
+                self._get_replay_store().consume_token(
+                    jti=jti,
+                    decision_sub=sub,
+                    evaluator_id=caller.evaluator_id,
+                    expires_at=exp + _SARATHI_LEEWAY_SECONDS,
+                    is_write=effective_is_write,
+                    now=check_now,
+                )
+            except SarathiReplayError as exc:
+                raise AuthTokenError(f"DENY:REPLAY: {exc}") from exc
+            except SarathiReplayStorageError as exc:
+                raise AuthTokenError(f"DENY:REPLAY_STORAGE_UNAVAILABLE: {exc}") from exc
+
+        log_security_decision(
+            logger=logger,
+            outcome="ALLOW",
+            reason_code="ALLOW:VERIFIED_SARATHI_IDENTITY",
+            policy_reference=str(policy_ref),
+            actor_reference=caller.evaluator_id,
+            correlation_id=trace_id,
+        )
+        return AuthIdentity(
+            actor=caller.evaluator_id,
+            roles=list(caller.roles),
+            scopes=list(caller.scopes),
+            entitlements=list(caller.entitlements),
+            auth_method="EdDSA",
+            issuer=self._sarathi_issuer,
+            is_tantra_verified=True,
+            jti=jti.strip(),
+            is_service_identity=True,
+            evaluator_id=caller.evaluator_id,
+            decision_sub=sub.strip(),
+            policy_reference=str(policy_ref).strip(),
+            trace_id=trace_id,
+            execution_id=execution_id,
+        )
+
+    def decode_token(
+        self,
+        token: str,
+        required_policy: Optional[str] = None,
+        required_operation: Optional[str] = None,
+        is_write: bool = False,
+        consume_replay: bool = True,
+        now: Optional[float] = None,
+    ) -> AuthIdentity:
         if not token or not str(token).strip():
             raise AuthTokenError("Token cannot be empty.")
 
@@ -443,6 +664,17 @@ class AuthService:
             alg = unverified_header.get("alg")
         except Exception as exc:
             raise AuthTokenError("Token is invalid or badly signed.") from exc
+
+        if alg == "EdDSA":
+            return self._decode_sarathi_eddsa_token(
+                token=token,
+                unverified_header=unverified_header,
+                required_policy=required_policy,
+                required_operation=required_operation,
+                is_write=is_write,
+                consume_replay=consume_replay,
+                now=now,
+            )
 
         if alg == "RS256":
             public_key = self._public_key_pem or os.environ.get("AUTH_JWT_PUBLIC_KEY")
@@ -496,6 +728,8 @@ class AuthService:
                 raise AuthTokenError("Untrusted or missing token issuer: missing")
             if self.is_production and iss == "masterdb-test-fixture":
                 raise AuthTokenError("Test token issuer 'masterdb-test-fixture' is prohibited in production mode.")
+            if iss == self._sarathi_issuer:
+                raise AuthTokenError("Sarathi authority issuer requires EdDSA, not RS256.")
 
             env_issuers = [x.strip() for x in (os.environ.get("AUTH_ISSUER") or "").split(",") if x.strip()]
             allowed_issuers = set(env_issuers) if env_issuers else {

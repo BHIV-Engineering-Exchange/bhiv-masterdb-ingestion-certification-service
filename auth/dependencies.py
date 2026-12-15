@@ -43,9 +43,13 @@ def build_identity_dependency(auth_service: AuthService):
             raise HTTPException(status_code=401, detail="DENY:MISSING_IDENTITY")
 
         try:
+            if request is not None and getattr(request.state, "_decoded_identity", None) is not None:
+                return request.state._decoded_identity
             import main
             active_auth = getattr(main, "auth_service", auth_service)
             identity = active_auth.decode_token(credentials.credentials)
+            if request is not None:
+                request.state._decoded_identity = identity
             log_security_decision(
                 logger=logger,
                 outcome="ALLOW",
@@ -121,4 +125,17 @@ def require_scope(required_scope: str):
 
 # Scoped dependency for capability catalog read access
 require_capabilities_read = require_scope("masterdb:capabilities:read")
+
+
+def require_sarathi_policy(required_policy: str):
+    """Enforce Sarathi policy_reference match when authenticated via Sarathi EdDSA."""
+    def policy_dependency(identity: AuthIdentity = Depends(get_identity)) -> AuthIdentity:
+        if identity.is_service_identity and identity.policy_reference != required_policy:
+            raise HTTPException(
+                status_code=403,
+                detail=f"DENY:POLICY_MISMATCH: Expected '{required_policy}', got '{identity.policy_reference}'",
+            )
+        return identity
+
+    return policy_dependency
 

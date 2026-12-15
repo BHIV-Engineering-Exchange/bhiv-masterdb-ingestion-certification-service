@@ -116,7 +116,30 @@ class RS256JWTVerifier:
             unverified_header = jwt.get_unverified_header(token)
         except jwt.InvalidTokenError as exc:
             raise JWTVerificationError("Token is invalid or badly signed.") from exc
-        if unverified_header.get("alg") != "RS256":
+
+        alg = unverified_header.get("alg")
+        if alg == "EdDSA":
+            import sys
+            from auth.service import AuthService, AuthTokenError
+            try:
+                main_mod = sys.modules.get("main")
+                auth_svc = getattr(main_mod, "auth_service", None) if main_mod is not None else None
+                if auth_svc is None:
+                    auth_svc = AuthService()
+                identity = auth_svc.decode_token(token, consume_replay=True)
+            except AuthTokenError as exc:
+                raise JWTVerificationError(str(exc)) from exc
+            return {
+                "sub": identity.decision_sub or identity.actor,
+                "actor": identity.actor,
+                "roles": identity.roles,
+                "jti": identity.jti,
+                "exp": time.time() + 60,
+                "iss": identity.issuer,
+                "_auth_identity": identity,
+            }
+
+        if alg != "RS256":
             raise JWTVerificationError("Token is invalid or badly signed.")
 
         try:
@@ -144,7 +167,9 @@ class RS256JWTVerifier:
             if not isinstance(iss, str) or not iss.strip():
                 raise JWTVerificationError("Untrusted or missing token issuer.")
             if self.is_production and iss == "masterdb-test-fixture":
-                raise JWTVerificationError("Test token issuer 'masterdb-test-fixture' is prohibited in production mode.")
+                raise JWTVerificationError(
+                    "Test token issuer 'masterdb-test-fixture' is prohibited in production mode."
+                )
             env_issuers = [x.strip() for x in (os.environ.get("AUTH_ISSUER") or "").split(",") if x.strip()]
             allowed_issuers = set(env_issuers) if env_issuers else {
                 "tantra-sarathi", "masterdb", "masterdb-production"
@@ -219,9 +244,11 @@ class SecurityMiddleware(BaseHTTPMiddleware):
             return _error_response(request, 403, "replay_error", "Token replay detected.")
 
         request.state.identity = ProductionIdentity(
-            actor=payload.get("sub", ""),
+            actor=payload.get("actor") or payload.get("sub", ""),
             roles=payload.get("roles", []),
             jti=jti,
         )
+        if payload.get("_auth_identity") is not None:
+            request.state._decoded_identity = payload["_auth_identity"]
 
         return await call_next(request)
