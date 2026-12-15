@@ -1,3 +1,4 @@
+from tests.governance.conftest import gov_auth_headers
 """
 Integration Tests for Pravah Streaming and Concurrency Governance API (T-GOV-002)
 """
@@ -15,14 +16,14 @@ def client():
 
 @pytest.fixture(autouse=True)
 def clean_state(client):
-    headers = {"X-Role": "masterdb_admin"}
+    headers = gov_auth_headers("masterdb_admin")
     client.post("/api/v1/governance/reset", headers=headers)
     yield
     client.post("/api/v1/governance/reset", headers=headers)
 
 
 def test_api_pravah_stream_valid_event(client):
-    headers = {"X-Role": "governor"}
+    headers = gov_auth_headers("governor")
     payload = {
         "trace_id": "trace-stream-001",
         "event_type": "DATASET_INGESTION",
@@ -40,7 +41,7 @@ def test_api_pravah_stream_valid_event(client):
 
 def test_api_pravah_stream_schema_violation_rejected(client):
     """Enforces strict schema compliance - unexpected field rejected with 422."""
-    headers = {"X-Role": "governor"}
+    headers = gov_auth_headers("governor")
     payload = {
         "trace_id": "trace-stream-bad",
         "event_type": "DATASET_INGESTION",
@@ -53,7 +54,7 @@ def test_api_pravah_stream_schema_violation_rejected(client):
 
 
 def test_api_pravah_replay_and_integrity(client):
-    headers = {"X-Role": "governor"}
+    headers = gov_auth_headers("governor")
 
     for i in range(1, 4):
         client.post(
@@ -85,7 +86,7 @@ def test_api_pravah_replay_and_integrity(client):
 
 
 def test_api_occ_transition_lifecycle_success(client):
-    headers = {"X-Role": "governor"}
+    headers = gov_auth_headers("governor")
 
     # v1 -> v2
     resp1 = client.post(
@@ -113,7 +114,7 @@ def test_api_occ_transition_lifecycle_success(client):
 
 def test_api_occ_transition_conflict_returns_409(client):
     """Enforces OCC conflict detection over HTTP API (409 Conflict)."""
-    headers = {"X-Role": "governor"}
+    headers = gov_auth_headers("governor")
 
     # Step 1: Advance to v2
     client.post(
@@ -146,7 +147,7 @@ def test_api_occ_transition_conflict_returns_409(client):
 
 def test_api_occ_transition_illegal_dfa_returns_422(client):
     """Enforces DFA state machine boundaries over HTTP API (422 Unprocessable)."""
-    headers = {"X-Role": "governor"}
+    headers = gov_auth_headers("governor")
 
     # Attempt illegal jump from INIT directly to CERTIFIED
     resp_illegal = client.post(

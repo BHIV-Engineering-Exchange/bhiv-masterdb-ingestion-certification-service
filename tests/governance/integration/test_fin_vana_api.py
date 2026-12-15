@@ -1,3 +1,4 @@
+from tests.governance.conftest import gov_auth_headers
 """
 Integration Tests - FIN / VANA Real Data Production API
 ========================================================
@@ -10,7 +11,7 @@ from fastapi.testclient import TestClient
 
 
 def test_query_vana_forest_cover_api(client: TestClient):
-    headers = {"X-Role": "consumer"}
+    headers = gov_auth_headers("consumer")
     payload = {
         "consumer_actor": "VANA",
         "district": "Ratnagiri",
@@ -27,7 +28,7 @@ def test_query_vana_forest_cover_api(client: TestClient):
 
 
 def test_query_vana_forest_cover_unknown_district_404(client: TestClient):
-    headers = {"X-Role": "consumer"}
+    headers = gov_auth_headers("consumer")
     payload = {
         "consumer_actor": "VANA",
         "district": "UnknownHimalayanDistrict",
@@ -39,7 +40,7 @@ def test_query_vana_forest_cover_unknown_district_404(client: TestClient):
 
 
 def test_query_vana_mangrove_biomass_api(client: TestClient):
-    headers = {"X-Role": "consumer"}
+    headers = gov_auth_headers("consumer")
     payload = {
         "consumer_actor": "VANA",
         "zone_query": "Bhandup",
@@ -55,7 +56,7 @@ def test_query_vana_mangrove_biomass_api(client: TestClient):
 
 
 def test_execute_fin_carbon_underwrite_api(client: TestClient):
-    headers = {"X-Role": "consumer"}
+    headers = gov_auth_headers("consumer")
     payload = {
         "project_id": "PROJ-FIN-ESG-PUNE-01",
         "underwriter_actor": "FIN",
@@ -77,7 +78,7 @@ def test_execute_fin_carbon_underwrite_api(client: TestClient):
 
 
 def test_fin_underwrite_strict_schema_rejection(client: TestClient):
-    headers = {"X-Role": "consumer"}
+    headers = gov_auth_headers("consumer")
     # Passing unexpected extra field violates strict Pydantic model (extra="forbid")
     payload = {
         "project_id": "PROJ-FIN-FAIL-01",
@@ -106,7 +107,7 @@ def test_get_fin_vana_catalog_api(client: TestClient):
 
 def test_50_consecutive_runs_fin_carbon_underwriting_determinism(client: TestClient):
     """50 consecutive runs of FIN underwriting must yield identical evidence hashes."""
-    headers = {"X-Role": "consumer"}
+    headers = gov_auth_headers("consumer")
     payload = {
         "project_id": "PROJ-DETERMINISM-50",
         "underwriter_actor": "FIN",

@@ -356,7 +356,12 @@ async def validate_semantics(
 
 
 @router.post("/api/v1/governance/token/verify", tags=["Security & Replay Protection"])
-async def verify_governance_token(request: TokenVerificationRequest) -> Dict[str, Any]:
+async def verify_governance_token(
+    request: TokenVerificationRequest,
+    current_role: str = Depends(
+        require_role([UserRole.GOVERNOR, UserRole.AUDITOR, UserRole.MASTERDB_ADMIN, UserRole.OPERATOR])
+    ),
+) -> Dict[str, Any]:
     """Registers and verifies a one-time governance action token to prevent replay attacks."""
     register_used_token(
         token=request.token,
@@ -473,7 +478,12 @@ async def get_concurrency_state(entity_id: str) -> Dict[str, Any]:
 
 
 @router.post("/api/v1/masterdb/reviews/update", tags=["Parikshak Sync"])
-async def update_task_review_record(request: ParikshakReviewUpdateRequest) -> Dict[str, Any]:
+async def update_task_review_record(
+    request: ParikshakReviewUpdateRequest,
+    current_role: str = Depends(
+        require_role([UserRole.PARIKSHAK_EVALUATOR, UserRole.MASTERDB_ADMIN, UserRole.ANSH_GOV_LEAD, UserRole.GOVERNOR])
+    ),
+) -> Dict[str, Any]:
     """Ingests and records canonical engineering review summaries from Parikshak."""
     record = request.model_dump()
     record["received_at"] = time.time()
@@ -488,7 +498,12 @@ async def update_task_review_record(request: ParikshakReviewUpdateRequest) -> Di
 
 
 @router.post("/api/v1/masterdb/candidate/history", tags=["Parikshak Sync"])
-async def update_candidate_history(request: ParikshakCandidateHistoryRequest) -> Dict[str, Any]:
+async def update_candidate_history(
+    request: ParikshakCandidateHistoryRequest,
+    current_role: str = Depends(
+        require_role([UserRole.PARIKSHAK_EVALUATOR, UserRole.MASTERDB_ADMIN, UserRole.ANSH_GOV_LEAD, UserRole.GOVERNOR])
+    ),
+) -> Dict[str, Any]:
     """Ingests and records candidate progression history from Parikshak."""
     record = request.model_dump()
     record["received_at"] = time.time()

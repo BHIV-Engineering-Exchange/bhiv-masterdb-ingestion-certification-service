@@ -1,3 +1,4 @@
+from tests.governance.conftest import gov_auth_headers
 """
 Integration Tests - MasterDB Production API Microservice
 =========================================================
@@ -26,7 +27,7 @@ def test_health_endpoints(client: TestClient):
 
 
 def test_evaluate_dataset_endpoint_valid(client: TestClient, valid_dataset_payload):
-    headers = {"X-Role": "governor"}
+    headers = gov_auth_headers("governor")
     resp = client.post("/api/v1/governance/evaluate", json=valid_dataset_payload, headers=headers)
     assert resp.status_code == 200
     data = resp.json()
@@ -36,7 +37,7 @@ def test_evaluate_dataset_endpoint_valid(client: TestClient, valid_dataset_paylo
 
 
 def test_evaluate_dataset_endpoint_synthetic_quarantine(client: TestClient, synthetic_dataset_payload):
-    headers = {"X-Role": "governor"}
+    headers = gov_auth_headers("governor")
     resp = client.post("/api/v1/governance/evaluate", json=synthetic_dataset_payload, headers=headers)
     assert resp.status_code == 200
     data = resp.json()
@@ -46,7 +47,7 @@ def test_evaluate_dataset_endpoint_synthetic_quarantine(client: TestClient, synt
 
 
 def test_evaluate_dataset_strict_schema_validation_rejection(client: TestClient):
-    headers = {"X-Role": "governor"}
+    headers = gov_auth_headers("governor")
     # Malformed payload: missing dataset_name, source_system, category, etc.
     invalid_payload = {
         "dataset_id": "DS-INVALID",
@@ -62,7 +63,7 @@ def test_evaluate_dataset_strict_schema_validation_rejection(client: TestClient)
 
 
 def test_dataset_audit_ten_canonical_gates(client: TestClient):
-    headers = {"X-Role": "governor"}
+    headers = gov_auth_headers("governor")
     audit_payload = {
         "dataset_id": "masterdb.spatial.survey_of_india.boundaries",
         "metadata": {
@@ -88,7 +89,7 @@ def test_dataset_audit_ten_canonical_gates(client: TestClient):
 
 
 def test_governance_access_check(client: TestClient):
-    headers = {"X-Role": "consumer"}
+    headers = gov_auth_headers("consumer")
     access_payload = {
         "actor_role": "VANA",
         "dataset_id": "DS-FSI-ISFR-2023-FOREST-COVER",
@@ -106,7 +107,7 @@ def test_governance_access_check(client: TestClient):
 
 
 def test_convergence_review_stage_with_section16_handling(client: TestClient):
-    headers = {"X-Role": "governor"}
+    headers = gov_auth_headers("governor")
     
     # 1. Acknowledged Section 16 -> APPROVED
     req_approved = {
@@ -138,7 +139,7 @@ def test_convergence_review_stage_with_section16_handling(client: TestClient):
 
 
 def test_semantic_validate_endpoint(client: TestClient):
-    headers = {"X-Role": "auditor"}
+    headers = gov_auth_headers("auditor")
     payload = {
         "text_content": "MasterDB canonical spatial dataset referenced by MDU ontology schema.",
         "schema_type": "spatial_profile",
@@ -160,12 +161,12 @@ def test_token_verify_and_replay_prevention_api(client: TestClient):
         "purpose": "parikshak_eval_run"
     }
     # First attempt: succeeds
-    resp1 = client.post("/api/v1/governance/token/verify", json=payload)
+    resp1 = client.post("/api/v1/governance/token/verify", json=payload, headers=gov_auth_headers("governor"))
     assert resp1.status_code == 200
     assert resp1.json()["verified"] is True
 
     # Immediate replay: rejected with 409 Conflict
-    resp2 = client.post("/api/v1/governance/token/verify", json=payload)
+    resp2 = client.post("/api/v1/governance/token/verify", json=payload, headers=gov_auth_headers("governor"))
     assert resp2.status_code == 409
     assert resp2.json()["status"] == "error"
     assert "Token replay detected" in resp2.json()["detail"]
@@ -181,7 +182,7 @@ def test_governance_status_endpoint(client: TestClient):
 
 
 def test_engine_reset_endpoint(client: TestClient):
-    headers = {"X-Role": "ansh_gov_lead"}
+    headers = gov_auth_headers("ansh_gov_lead")
     resp = client.post("/api/v1/governance/reset", headers=headers)
     assert resp.status_code == 200
     assert resp.json()["status"] == "reset_completed"
@@ -213,7 +214,11 @@ def test_parikshak_reviews_update_endpoint(client):
         "next_task_reference": "T-GOV-002",
         "trace_id": "trace-ansh-001"
     }
-    response = client.post("/api/v1/masterdb/reviews/update", json=payload)
+    response = client.post(
+        "/api/v1/masterdb/reviews/update",
+        json=payload,
+        headers=gov_auth_headers("parikshak_evaluator"),
+    )
     assert response.status_code == 200
     data = response.json()
     assert data["status"] == "SUCCESS"
@@ -229,8 +234,23 @@ def test_parikshak_candidate_history_endpoint(client):
         "score": 100,
         "next_task_id": "T-GOV-002"
     }
-    response = client.post("/api/v1/masterdb/candidate/history", json=payload)
+    response = client.post(
+        "/api/v1/masterdb/candidate/history",
+        json=payload,
+        headers=gov_auth_headers("parikshak_evaluator"),
+    )
     assert response.status_code == 200
     data = response.json()
     assert data["status"] == "SUCCESS"
     assert data["candidate_id"] == "Ansh Gupta"
+
+
+def test_governance_rejects_unauthenticated_header_spoofing_and_admin_bypass(client):
+    """Regression: X-Role, X-User-Role, substring Bearer tokens, and unauth reset must fail closed."""
+    assert client.post("/api/v1/governance/reset").status_code == 401
+    assert client.post("/api/v1/governance/reset", headers={"X-Role": "masterdb_admin"}).status_code == 401
+    assert client.post("/api/v1/governance/reset", headers={"X-User-Role": "ansh_gov_lead"}).status_code == 401
+    assert client.post("/api/v1/governance/reset", headers={"Authorization": "Bearer governor_admin_token_xyz"}).status_code == 401
+    assert client.post("/api/v1/governance/reset", headers=gov_auth_headers("consumer")).status_code == 403
+    assert client.post("/api/v1/governance/reset", headers=gov_auth_headers("governor")).status_code == 403
+    assert client.post("/api/v1/masterdb/reviews/update", json={}, headers={"X-Role": "parikshak_evaluator"}).status_code == 401

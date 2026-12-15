@@ -53,30 +53,37 @@ def test_reset_spent_tokens():
 
 @pytest.mark.asyncio
 async def test_require_role_authorized():
+    from auth.models import AuthIdentity
+
     checker = require_role([UserRole.GOVERNOR, UserRole.AUDITOR])
-    # Case insensitive check
-    role = await checker(x_role="governor", x_user_role=None, authorization=None)
+    role = await checker(identity=AuthIdentity(actor="gov-user", roles=["GOVERNOR"]))
     assert role == "governor"
 
-    role2 = await checker(x_role=None, x_user_role="AUDITOR", authorization=None)
+    role2 = await checker(identity=AuthIdentity(actor="aud-user", roles=["auditor"]))
     assert role2 == "auditor"
-
-    # Bearer token governor/admin detection
-    role3 = await checker(x_role=None, x_user_role=None, authorization="Bearer governor_admin_token_xyz")
-    assert role3 == "governor"
 
 
 @pytest.mark.asyncio
-async def test_require_role_bearer_consumer_fallback():
-    checker = require_role([UserRole.CONSUMER])
-    role = await checker(x_role=None, x_user_role=None, authorization="Bearer standard_user_tok")
-    assert role == "consumer"
+async def test_require_role_masterdb_admin_no_bypass():
+    from auth.models import AuthIdentity
+
+    checker = require_role([UserRole.MASTERDB_ADMIN, UserRole.ANSH_GOV_LEAD])
+    # Verified admin role is allowed
+    assert await checker(identity=AuthIdentity(actor="admin-user", roles=["bhiv-admin"])) == "masterdb_admin"
+    assert await checker(identity=AuthIdentity(actor="lead-user", roles=["ansh_gov_lead"])) == "ansh_gov_lead"
+
+    # Consumer must NOT bypass even when MASTERDB_ADMIN is in allowed_roles
+    with pytest.raises(HTTPException) as exc_info:
+        await checker(identity=AuthIdentity(actor="anon", roles=["consumer"]))
+    assert exc_info.value.status_code == 403
 
 
 @pytest.mark.asyncio
 async def test_require_role_unauthorized():
+    from auth.models import AuthIdentity
+
     checker = require_role([UserRole.GOVERNOR])
     with pytest.raises(HTTPException) as exc_info:
-        await checker(x_role="consumer", x_user_role=None, authorization=None)
+        await checker(identity=AuthIdentity(actor="std-user", roles=["consumer"]))
     assert exc_info.value.status_code == 403
     assert "Forbidden" in exc_info.value.detail
