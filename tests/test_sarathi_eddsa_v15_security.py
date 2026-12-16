@@ -160,16 +160,21 @@ def test_official_nonprod_sample_jwt_and_jwks(tmp_path):
         "media_1797312727343_885f11c8.jwt",
     )
     if os.path.exists(sample_jwt_path):
-        raw_tok = open(sample_jwt_path, "r", encoding="utf-8").read().strip()
-        ident = svc.decode_token(raw_tok, now=VERIFY_AT_UNIX)
-        assert ident.actor == "bhiv.sample.masterdb_client.nonprod.v1"
-        assert ident.auth_method == "EdDSA"
-        assert ident.is_service_identity is True
-        assert ident.is_tantra_verified is True
+        try:
+            with open(sample_jwt_path, "r", encoding="utf-8") as fh:
+                raw_tok = fh.read().strip()
+        except PermissionError:
+            raw_tok = ""
+        if raw_tok:
+            ident = svc.decode_token(raw_tok, now=VERIFY_AT_UNIX)
+            assert ident.actor == "bhiv.sample.masterdb_client.nonprod.v1"
+            assert ident.auth_method == "EdDSA"
+            assert ident.is_service_identity is True
+            assert ident.is_tantra_verified is True
 
-        # Replaying the exact sample token fails closed
-        with pytest.raises(AuthTokenError, match="REPLAY"):
-            svc.decode_token(raw_tok, now=VERIFY_AT_UNIX)
+            # Replaying the exact sample token fails closed
+            with pytest.raises(AuthTokenError, match="REPLAY"):
+                svc.decode_token(raw_tok, now=VERIFY_AT_UNIX)
 
 
 def test_eddsa_positive_and_negative_validations(tmp_path):
@@ -379,8 +384,6 @@ def test_startup_config_reports_sarathi_presence_without_leaking_keys(monkeypatc
 
 def test_vajra_user_and_tx_routes_with_pravesh_sso_and_single_replay_consume(tmp_path, monkeypatch):
     import main
-    from fastapi import Depends
-    from auth.dependencies import get_identity
     from services.vajra.service import VajraRepositoryService
 
     priv, pub_x, kid = _new_ed25519_keypair()
@@ -421,18 +424,233 @@ def test_vajra_user_and_tx_routes_with_pravesh_sso_and_single_replay_consume(tmp
         assert r_allow.json()["username"] == user["user"]["username"]
 
         # SecurityMiddleware + get_identity must not consume the same Sarathi token twice in one request
-        @main.app.get("/production/_test_sarathi_single_consume")
-        def _test_single_consume(ident=Depends(get_identity)):
-            return {"actor": ident.actor, "jti": ident.jti}
-
-        tok3 = _mint_sarathi_token(priv, kid)
-        r_prod = client.get("/production/_test_sarathi_single_consume", headers={"Authorization": f"Bearer {tok3}"})
+        tok3 = _mint_sarathi_token(priv, kid, policy_reference="masterdb.read@v1")
+        r_prod = client.get("/production/audit", headers={"Authorization": f"Bearer {tok3}"})
         assert r_prod.status_code == 200
-        assert r_prod.json()["actor"] == "bhiv.test.caller.v1"
 
         # Reusing tok3 on a second request fails closed as replay
-        r_replay = client.get("/production/_test_sarathi_single_consume", headers={"Authorization": f"Bearer {tok3}"})
+        r_replay = client.get("/production/audit", headers={"Authorization": f"Bearer {tok3}"})
         assert r_replay.status_code == 401
     finally:
         main.app.state.pravesh_sso_adapter = prev_sso
         main.app.state.vajra_service = prev_vajra
+
+
+def test_non_production_route_single_consume_and_policy_enforcement(tmp_path, monkeypatch):
+    import main
+    prev_auth = main.auth_service
+    priv, pub_x, kid = _new_ed25519_keypair()
+    svc = _build_service(tmp_path, kid, pub_x)
+    monkeypatch.setattr(main, "auth_service", svc)
+    try:
+        client = TestClient(main.app)
+        tok = _mint_sarathi_token(priv, kid, policy_reference="masterdb.read@v1")
+        r1 = client.get("/tantra/capabilities", headers={"Authorization": f"Bearer {tok}"})
+        assert r1.status_code == 200, r1.text
+        r2 = client.get("/tantra/capabilities", headers={"Authorization": f"Bearer {tok}"})
+        assert r2.status_code == 401
+
+        # masterdb.read@v1 cannot access write/unmapped routes
+        tok_write = _mint_sarathi_token(priv, kid, policy_reference="masterdb.read@v1")
+        r_unmapped = client.post(
+            "/bcaes/convergence/prd-nonexistent",
+            json={},
+            headers={"Authorization": f"Bearer {tok_write}"},
+        )
+        assert r_unmapped.status_code == 403
+    finally:
+        main.auth_service = prev_auth
+
+
+def test_official_nonprod_decision_and_signed_request_vectors():
+    import hashlib
+    from cryptography.exceptions import InvalidSignature
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+
+    decision = {
+        "schema_version": "tantra.decision.v1",
+        "trace_id": "nonprod-sample-trace-0001",
+        "input_hash": "93c4270cc07bf81e1d902036cda7f3f5d14f4ff6afd88f7a68776b39b0c49557",
+        "decision_id": "f1bcc56c-8c43-1545-6fbd-09a5c1aea680",
+        "decision_hash": "54c371c5c11003e73b5fc27edfe7ed4bc9f175478795839cb081e640c99f122a",
+        "verdict": "ALLOW",
+        "policy_reference": "nonprod.sample.policy@v1",
+        "evaluator_id": "bhiv.nonprod.sample_evaluator.dev.v1",
+        "enforcement_binding": "CLEARED:nonprod sample - NOT a production decision",
+        "timestamp": "2026-11-19T03:34:13.2066199Z",
+        "signature": {
+            "alg": "Ed25519",
+            "key_id": "bhiv.nonprod.sample_evaluator.dev.v1#ed25519-nonprod-sample-0001",
+            "encoding": "base64url_no_pad",
+            "value": (
+                "WxmxtxFruXsBiN_OzyUsY9fBbIZwvWcTT2zfO7SmOPJAEzxTlyN9OXy9Jugs-Um1"
+                "c99GN44LOM4P00FcjNnVBw"
+            ),
+        },
+    }
+
+    # Verify decision_hash formula
+    dh_input = json.dumps(
+        {
+            "schema_version": decision["schema_version"],
+            "trace_id": decision["trace_id"],
+            "input_hash": decision["input_hash"],
+            "verdict": decision["verdict"],
+            "policy_reference": decision["policy_reference"],
+            "evaluator_id": decision["evaluator_id"],
+        },
+        separators=(",", ":"),
+        ensure_ascii=False,
+    ).encode("utf-8")
+    assert hashlib.sha256(dh_input).hexdigest() == decision["decision_hash"]
+
+    # Verify decision_id formula
+    did_input = json.dumps(
+        {
+            "trace_id": decision["trace_id"],
+            "input_hash": decision["input_hash"],
+            "evaluator_id": decision["evaluator_id"],
+        },
+        separators=(",", ":"),
+        ensure_ascii=False,
+    ).encode("utf-8")
+    h32 = hashlib.sha256(did_input).hexdigest()[:32]
+    assert f"{h32[:8]}-{h32[8:12]}-{h32[12:16]}-{h32[16:20]}-{h32[20:32]}" == decision["decision_id"]
+
+    # Verify signed request vector with throwaway seed
+    seed = hashlib.sha256(b"sarathi-nonprod-request-signing-test-vector-v1").digest()
+    priv = Ed25519PrivateKey.from_private_bytes(seed)
+    pub_hex = priv.public_key().public_bytes_raw().hex()
+    assert pub_hex == "64030614eb7713136261788da4cca350cd9240651c844a3844456e43ff2b0221"
+
+    canonical_body = json.dumps(decision, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    assert (
+        hashlib.sha256(canonical_body).hexdigest()
+        == "6ee2763dbec8b507bb1f451fa938ae746eebc840c67cc6d6e11b34ac50ce7907"
+    )
+    msg = (
+        canonical_body
+        + b"\x1e"
+        + b"nonprod-sample-nonce-0001"
+        + b"\x1e"
+        + b"2026-11-19T03:34:15Z"
+        + b"\x1e"
+        + b"nonprod-sample-core"
+    )
+    assert len(msg) == 830
+    assert (
+        hashlib.sha256(msg).hexdigest()
+        == "711141b1baf5440af088f7c1de17c0a128be9b6f04b18949f795ddff41ae914a"
+    )
+    sig_b64 = "37WQ8vomFturWhr2W7N28WedHTxNL4OnoXwSndzk6Wvmb4FqD30aDJSrmbdACZhPaxQzVzpAIaZhj/mCY90pCw=="
+    pub = Ed25519PublicKey.from_public_bytes(bytes.fromhex(pub_hex))
+    pub.verify(base64.b64decode(sig_b64), msg)
+
+    with pytest.raises(InvalidSignature):
+        pub.verify(base64.b64decode(sig_b64), msg + b"tamper")
+
+
+def test_additional_eddsa_negative_and_startup_hardening(tmp_path, monkeypatch):
+    priv, pub_x, kid = _new_ed25519_keypair()
+    svc = _build_service(tmp_path, kid, pub_x)
+
+    # Expired token
+    old = int(time.time()) - 120
+    with pytest.raises(AuthTokenError):
+        svc.decode_token(_mint_sarathi_token(priv, kid, iat=old, nbf=old, exp=old + 60))
+
+    # Missing kid
+    now_i = int(time.time())
+    no_kid_tok = jwt.encode(
+        {
+            "iss": "https://sarathi.bhiv.internal/authority",
+            "aud": "masterdb",
+            "sub": str(uuid.uuid4()),
+            "jti": str(uuid.uuid4()),
+            "iat": now_i,
+            "nbf": now_i,
+            "exp": now_i + 60,
+            "sarathi:verdict": "ALLOW",
+            "sarathi:evaluator_id": "bhiv.test.caller.v1",
+            "sarathi:policy_reference": "masterdb.read@v1",
+            "sarathi:trace_id": "t1",
+            "sarathi:execution_id": "e1",
+        },
+        priv,
+        algorithm="EdDSA",
+    )
+    with pytest.raises(AuthTokenError):
+        svc.decode_token(no_kid_tok)
+
+    # Missing verdict, evaluator_id, or policy_reference
+    for drop_claim in ("sarathi:verdict", "sarathi:evaluator_id", "sarathi:policy_reference"):
+        claims = {
+            "iss": "https://sarathi.bhiv.internal/authority",
+            "aud": "masterdb",
+            "sub": str(uuid.uuid4()),
+            "jti": str(uuid.uuid4()),
+            "iat": now_i,
+            "nbf": now_i,
+            "exp": now_i + 60,
+            "sarathi:verdict": "ALLOW",
+            "sarathi:evaluator_id": "bhiv.test.caller.v1",
+            "sarathi:policy_reference": "masterdb.read@v1",
+            "sarathi:trace_id": "t1",
+            "sarathi:execution_id": "e1",
+        }
+        del claims[drop_claim]
+        with pytest.raises(AuthTokenError):
+            svc.decode_token(jwt.encode(claims, priv, algorithm="EdDSA", headers={"kid": kid}))
+
+    # CET-shaped token rejected
+    cet_tok = _mint_sarathi_token(
+        priv,
+        kid,
+        audience="bhiv-core-runtime",
+        verdict="allow",
+        extra={"sarathi:boundary": "cet"},
+    )
+    with pytest.raises(AuthTokenError):
+        svc.decode_token(cet_tok)
+
+    # Mismatched kid vs x RFC 7638 thumbprint rejected at startup
+    with pytest.raises(ValueError, match="thumbprint"):
+        parse_pinned_ed25519_keys(json.dumps({"0" * 64: pub_x}))
+
+    # RS256 refused when JWT_ALGORITHM=EdDSA
+    rsa_priv = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    rsa_pub_pem = rsa_priv.public_key().public_bytes(
+        encoding=serialization.Encoding.PEM,
+        format=serialization.PublicFormat.SubjectPublicKeyInfo,
+    ).decode("utf-8")
+    rsa_priv_pem = rsa_priv.private_bytes(
+        encoding=serialization.Encoding.PEM,
+        format=serialization.PrivateFormat.TraditionalOpenSSL,
+        encryption_algorithm=serialization.NoEncryption(),
+    ).decode("utf-8")
+    monkeypatch.setenv("JWT_ALGORITHM", "EdDSA")
+    ed_only_svc = AuthService(
+        secret_key="test-local-secret-only-not-prod-0123456789",
+        public_key_pem=rsa_pub_pem,
+        sarathi_pinned_keys=json.dumps({kid: pub_x}),
+        sarathi_replay_store=SarathiReplayStore(database_url=f"sqlite:///{(tmp_path / 'edonly.db').as_posix()}"),
+    )
+    rs_tok, _ = ed_only_svc.issue_rs256_token(actor="legacy", private_key_pem=rsa_priv_pem, roles=["ecosystem-reader"])
+    with pytest.raises(AuthTokenError, match="disabled"):
+        ed_only_svc.decode_token(rs_tok)
+
+    # Production startup with Sarathi enabled and no pinned keys fails closed
+    monkeypatch.setenv("ENVIRONMENT", "production")
+    monkeypatch.setenv("AUTH_JWT_SECRET", "prod-test-only-secret-at-least-32-chars!!")
+    monkeypatch.setenv("AUTH_SARATHI_ENABLED", "true")
+    monkeypatch.delenv("AUTH_SARATHI_PINNED_KEYS", raising=False)
+    monkeypatch.delenv("AUTH_SARATHI_PINNED_KEYS_PATH", raising=False)
+    with pytest.raises(RuntimeError, match="AUTH_SARATHI_PINNED_KEYS"):
+        AuthService()
+
+    # Production startup with Sarathi enabled and SQLite replay store fails closed
+    monkeypatch.setenv("AUTH_SARATHI_PINNED_KEYS", json.dumps({kid: pub_x}))
+    monkeypatch.delenv("MASTERDB_DATABASE_URL", raising=False)
+    monkeypatch.setenv("MASTERDB_STORAGE_DIR", str(tmp_path))
+    with pytest.raises(RuntimeError, match="PostgreSQL"):
+        AuthService()

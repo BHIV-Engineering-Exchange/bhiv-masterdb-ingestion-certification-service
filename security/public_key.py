@@ -141,4 +141,13 @@ def parse_pinned_ed25519_keys(raw: Optional[str]) -> Dict[str, ed25519.Ed25519Pu
                 raise ValueError(f"Conflicting pinned key entries for kid {norm_kid}.")
             entries[norm_kid] = x_val.strip()
 
-    return {kid: load_ed25519_public_key_from_x(x_val) for kid, x_val in entries.items()}
+    verified: Dict[str, object] = {}
+    for kid, x_val in entries.items():
+        pub_key = load_ed25519_public_key_from_x(x_val)
+        expected_kid = compute_rfc7638_ed25519_thumbprint(x_val)
+        if kid != expected_kid:
+            raise ValueError(
+                f"Pinned Sarathi key kid '{kid}' does not match RFC 7638 thumbprint '{expected_kid}'."
+            )
+        verified[kid] = pub_key
+    return verified

@@ -127,6 +127,41 @@ class SarathiReplayStore:
         except SQLAlchemyError as exc:
             raise SarathiReplayStorageError(f"Replay store unavailable: {exc}") from exc
 
+    def record_write_decision(
+        self,
+        decision_sub: str,
+        jti: str,
+        evaluator_id: str,
+        now: Optional[float] = None,
+    ) -> None:
+        """Atomically record lowercase decision_sub for write routes, rejecting replays."""
+        if not decision_sub or not str(decision_sub).strip():
+            raise SarathiReplayError("Missing decision sub for write replay protection.")
+        if not jti or not str(jti).strip():
+            raise SarathiReplayError("Missing jti for write replay protection.")
+        if not evaluator_id or not str(evaluator_id).strip():
+            raise SarathiReplayError("Missing evaluator_id for write replay protection.")
+
+        now_ts = time.time() if now is None else float(now)
+        norm_sub_lower = str(decision_sub).strip().lower()
+        try:
+            with self._engine.begin() as conn:
+                try:
+                    conn.execute(
+                        SARATHI_WRITE_DECISIONS.insert().values(
+                            decision_sub_lower=norm_sub_lower,
+                            jti=str(jti).strip(),
+                            evaluator_id=str(evaluator_id).strip(),
+                            consumed_at=now_ts,
+                        )
+                    )
+                except IntegrityError as exc:
+                    raise SarathiReplayError("Write decision sub replay detected.") from exc
+        except SarathiReplayError:
+            raise
+        except SQLAlchemyError as exc:
+            raise SarathiReplayStorageError(f"Replay store unavailable: {exc}") from exc
+
     def is_jti_consumed(self, jti: str) -> bool:
         try:
             with self._engine.connect() as conn:

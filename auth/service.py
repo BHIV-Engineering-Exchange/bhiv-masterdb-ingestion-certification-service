@@ -154,6 +154,7 @@ class AuthService:
         # 2. Enforce production rejects HS256 configuration
         configured_alg = os.environ.get("JWT_ALGORITHM")
         configured_algs = _parse_configured_algorithms(configured_alg) if configured_alg else {"RS256"}
+        self._configured_algs = configured_algs
         if is_production and "HS256" in configured_algs:
             raise RuntimeError("Production environment must use RS256 or EdDSA algorithm for JWTs")
 
@@ -170,7 +171,11 @@ class AuthService:
             raw_sarathi_keys = (os.environ.get("AUTH_SARATHI_PINNED_KEYS") or "").strip()
             if not raw_sarathi_keys:
                 sarathi_keys_path = (os.environ.get("AUTH_SARATHI_PINNED_KEYS_PATH") or "").strip()
-                if sarathi_keys_path and os.path.exists(sarathi_keys_path):
+                if sarathi_keys_path:
+                    if not os.path.exists(sarathi_keys_path):
+                        raise RuntimeError(
+                            f"AUTH_SARATHI_PINNED_KEYS_PATH file does not exist: {sarathi_keys_path}"
+                        )
                     with open(sarathi_keys_path, "r", encoding="utf-8") as fh:
                         raw_sarathi_keys = fh.read().strip()
 
@@ -204,6 +209,17 @@ class AuthService:
 
             if ("EDDSA" in configured_algs or sarathi_flag) and not self._sarathi_pinned_keys:
                 raise RuntimeError("AUTH_SARATHI_PINNED_KEYS or AUTH_SARATHI_PINNED_KEYS_PATH must be configured when EdDSA is enabled in production.")
+            if self._sarathi_enabled and sarathi_replay_store is None:
+                from services.vajra.schema import resolve_vajra_database_url
+                replay_db_url = resolve_vajra_database_url(
+                    database_url=os.environ.get("MASTERDB_DATABASE_URL"),
+                    storage_dir=os.environ.get("MASTERDB_STORAGE_DIR"),
+                )
+                if replay_db_url.startswith("sqlite"):
+                    raise RuntimeError(
+                        "Production Sarathi EdDSA requires a shared PostgreSQL database "
+                        "(MASTERDB_DATABASE_URL), not SQLite."
+                    )
 
         if secret_key is not None:
             if not str(secret_key).strip():
@@ -665,7 +681,12 @@ class AuthService:
         except Exception as exc:
             raise AuthTokenError("Token is invalid or badly signed.") from exc
 
+        env_alg = os.environ.get("JWT_ALGORITHM")
+        active_algs = _parse_configured_algorithms(env_alg) if env_alg else self._configured_algs
+
         if alg == "EdDSA":
+            if "EDDSA" not in active_algs and not self._sarathi_enabled:
+                raise AuthTokenError("EdDSA algorithm is disabled by JWT_ALGORITHM configuration.")
             return self._decode_sarathi_eddsa_token(
                 token=token,
                 unverified_header=unverified_header,
@@ -677,6 +698,8 @@ class AuthService:
             )
 
         if alg == "RS256":
+            if "RS256" not in active_algs:
+                raise AuthTokenError("RS256 algorithm is disabled by JWT_ALGORITHM configuration.")
             public_key = self._public_key_pem or os.environ.get("AUTH_JWT_PUBLIC_KEY")
             if not public_key:
                 raise AuthTokenError("Asymmetric RS256 token received but AUTH_JWT_PUBLIC_KEY is not configured.")

@@ -83,7 +83,11 @@ def _issue_wallet_token(request: Request, username: str) -> Dict[str, Any]:
 
 
 def _is_admin_or_operator(identity: AuthIdentity) -> bool:
-    admin_actors = {
+    if identity.is_service_identity:
+        return False
+    env_mode = (os.environ.get("ENVIRONMENT") or os.environ.get("APP_ENV") or "").strip().lower()
+    is_prod = env_mode in ("production", "prod")
+    admin_actors = set() if is_prod else {
         a.strip().lower()
         for a in os.environ.get("AUTH_ADMIN_ACTORS", "admin,bhiv-admin,ops,kavy").split(",")
         if a.strip()
@@ -116,8 +120,6 @@ def _require_owner_or_admin(
     request: Optional[Request] = None,
 ) -> Dict[str, Any]:
     user = svc.get_user(target_user_id)
-    if _is_admin_or_operator(identity):
-        return user
     if identity.is_service_identity:
         verified_sso_user = _resolve_verified_pravesh_username(request, svc)
         if verified_sso_user and user["username"] == verified_sso_user:
@@ -126,6 +128,8 @@ def _require_owner_or_admin(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="DENY:USER_IDENTITY_REQUIRED",
         )
+    if _is_admin_or_operator(identity):
+        return user
     if user["username"] != identity.actor:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,

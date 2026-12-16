@@ -61,8 +61,7 @@ Executed via headless Chrome CDP against `http://127.0.0.1:8000`:
 
 ## 4. Regression, Lint & Hygiene Status
 
-- **Code Changes Required:** None (no defects discovered during PostgreSQL or Swagger UI testing).
-- **Full Pytest Baseline:** **1,145 passed, 1 skipped, 0 failed** (`506.39s`).
+- **Code Changes Required:** None during Phase 10 Swagger/PostgreSQL run; Phase 11 contract alignment hardening subsequently verified with **1,148 passed, 1 skipped, 0 failed** (`536.96s`).
 - **`compileall`, `flake8` (new/modified security modules), `git diff --check`, secret scan:** All **0 errors / 0 matches**.
 
 ---

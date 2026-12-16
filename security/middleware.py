@@ -74,10 +74,16 @@ class RS256JWTVerifier:
             or ""
         ).strip().lower()
         is_production = env_mode in ("production", "prod")
+        configured_algs = {
+            a.strip().upper()
+            for a in (os.environ.get("JWT_ALGORITHM") or "RS256").split(",")
+            if a.strip()
+        }
+        self._configured_algs = configured_algs
         if not pem:
-            if is_production:
+            if is_production and "RS256" in configured_algs:
                 raise RuntimeError("AUTH_JWT_PUBLIC_KEY must be set in production for RS256 verification")
-            # Fallback key generation for non-production/testing environments
+            # Fallback key generation for non-production/testing or EdDSA-only environments
             pem = self._generate_fallback_public_key()
         elif is_production:
             try:
@@ -141,6 +147,14 @@ class RS256JWTVerifier:
 
         if alg != "RS256":
             raise JWTVerificationError("Token is invalid or badly signed.")
+        env_alg = os.environ.get("JWT_ALGORITHM")
+        active_algs = (
+            {a.strip().upper() for a in env_alg.split(",") if a.strip()}
+            if env_alg
+            else self._configured_algs
+        )
+        if "RS256" not in active_algs:
+            raise JWTVerificationError("RS256 algorithm is disabled by JWT_ALGORITHM configuration.")
 
         try:
             payload = jwt.decode(

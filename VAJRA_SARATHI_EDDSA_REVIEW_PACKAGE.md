@@ -104,8 +104,8 @@ To disable a caller immediately without removing the entry, set `"enabled": fals
 
 ## 6. Verification & Secret Scan
 
-- **Full Pytest Suite (no exclusions):** **1,145 passed, 1 skipped** (`tests/test_production_verify_auth.py` skips when `.env.dev` is absent), **0 failed**, 6 warnings (`506.39s`).
-- **`tests/test_sarathi_eddsa_v15_security.py`:** **9 passed, 0 failed** (`4.68s`) — covers all offline Sarathi v1.5 checks, pinned-key rotation, algorithm confusion, RS256 coexistence, concurrent/multi-instance/restart SQLite replay, write `sub` replay, fail-closed replay storage, token revocation, VAJRA user/Pravesh SSO separation, and single-consumption in `SecurityMiddleware`.
+- **Full Pytest Suite (no exclusions):** **1,148 passed, 1 skipped** (`tests/test_production_verify_auth.py` skips when `.env.dev` is absent), **0 failed**, 6 warnings (`536.96s`).
+- **`tests/test_sarathi_eddsa_v15_security.py`:** **12 passed, 0 failed** (`5.91s`) — covers all offline Sarathi v1.5 checks, official decision & signed-request test vectors, non-`/production/*` single-consume, pinned-key thumbprint validation, algorithm gating, RS256 coexistence, concurrent/multi-instance/restart SQLite replay, write `sub` replay, fail-closed replay storage, token revocation, VAJRA user/Pravesh SSO separation, and single-consumption in `SecurityMiddleware`.
 - **Shared PostgreSQL Replay Note:** No local PostgreSQL instance is running on `127.0.0.1:5432` or `5433`, so shared PostgreSQL multi-instance replay remains to be verified in Staging/Dev against `MASTERDB_DATABASE_URL` (SQLite tests are not treated as proof of production PostgreSQL concurrency).
 - **`flake8 --max-line-length=120`** on `auth/sarathi_registry.py`, `auth/sarathi_replay.py`, `tests/test_sarathi_eddsa_v15_security.py`, `auth/models.py`, `security/middleware.py`: **exited `0`**.
 - **`python -m compileall -q auth api governance security services tests main.py`:** exited `0`.

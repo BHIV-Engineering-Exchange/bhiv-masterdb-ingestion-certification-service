@@ -30,6 +30,9 @@ class SarathiAuthorizationError(Exception):
     """Raised when a Sarathi caller or policy reference is not authorized at MasterDB."""
 
 
+_FORBIDDEN_SERVICE_ROLES = {"admin", "bhiv-admin", "masterdb_admin", "governor", "ansh_gov_lead"}
+
+
 class SarathiCallerPolicy(BaseModel):
     evaluator_id: str = Field(..., min_length=1)
     enabled: bool = True
@@ -57,7 +60,9 @@ class SarathiCallerRegistry:
         raw = (os.environ.get("AUTH_SARATHI_CALLERS_JSON") or "").strip()
         if not raw:
             path = (os.environ.get("AUTH_SARATHI_CALLERS_PATH") or "").strip()
-            if path and os.path.exists(path):
+            if path:
+                if not os.path.exists(path):
+                    raise ValueError(f"AUTH_SARATHI_CALLERS_PATH file does not exist: {path}")
                 with open(path, "r", encoding="utf-8") as fh:
                     raw = fh.read().strip()
         if not raw:
@@ -118,5 +123,11 @@ class SarathiCallerRegistry:
         if required_operation and required_operation not in caller.allowed_operations:
             raise SarathiAuthorizationError(
                 f"Operation '{required_operation}' is not permitted for caller '{caller.evaluator_id}'."
+            )
+        caller_roles = {r.strip().lower() for r in (caller.roles or []) if isinstance(r, str)}
+        disallowed = caller_roles & _FORBIDDEN_SERVICE_ROLES
+        if disallowed:
+            raise SarathiAuthorizationError(
+                f"Sarathi caller '{caller.evaluator_id}' holds disallowed privileged role(s): {sorted(disallowed)}."
             )
         return caller
