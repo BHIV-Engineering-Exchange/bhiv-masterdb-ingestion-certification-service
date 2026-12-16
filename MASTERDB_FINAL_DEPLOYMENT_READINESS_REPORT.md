@@ -25,13 +25,22 @@
 ## 2. Verification Summary
 
 - **Live Sarathi v1.5 E2E (`https://sarathi.blackholeinfiverse.com`):** **13/13 checks PASSED** (12 live Sarathi EdDSA checks `T1a`–`T9` + 1 RS256 compatibility check `T10`), including `GET /production/health` (`200` → `401` replay), `GET /tantra/capabilities` (`200` → `401` same-instance & cross-instance replay), 8-thread concurrent PostgreSQL race (`[200, 401×7]`), `POST /vajra/permissions` policy mismatch (`403 DENY:POLICY_MISMATCH`, zero DB mutation), wrong audience (`403 ERR_TANTRA_AUDIENCE_NOT_ALLOWED`), `DENY` decision (no token), duplicate decision (`409 ERR_TANTRA_REPLAY`), expired token (`401`), and post-restart replay persistence (`401`).
-- **Regression Suite Baseline:** `1,148 passed, 1 skipped, 0 failed` (no code changes were required during Phase 13 live E2E).
+- **Complete Local Regression Suite (`pytest --tb=short -q`):** **1,148 passed, 1 skipped, 0 failed** (`343.41s`, 1 skip in `tests/test_production_verify_auth.py` when `.env.dev` is absent).
+- **GitHub CI & Branch Protection Status:** No GitHub Actions check runs exist on PR #23 (`statusCheckRollup: []`, `check-runs: 0`) because `.github/workflows/cicd.yml` triggers only on `push` to `main` and `workflow_dispatch` (no `pull_request` trigger). `GET /repos/.../branches/main/protection` returned `404 Not Found`.
+- **Policy Fail-Closed Verification (`auth/sarathi_registry.py`):** Confirmed `masterdb.read@v1` remains `confirmed: True` (`is_write: False`), and all 8 remaining policies (`masterdb.vajra.read@v1`, `masterdb.vajra.write@v1`, `masterdb.vajra.audit.read@v1`, `masterdb.vajra.audit.write@v1`, `masterdb.vajra.permissions.read@v1`, `masterdb.vajra.permissions.write@v1`, `masterdb.tantra.read@v1`, `masterdb.capabilities.read@v1`) remain `confirmed: False` and fail-closed.
 
 ---
 
-## 3. Remaining Approvals & External Dependencies
+## 3. Separated Governance & Approval Gates
 
-1. **Kavy (Head of MasterDB):** Review and merge `PR #23`; approve when to enable the 8 remaining `POLICY_OPERATION_MAP` entries (`confirmed: False` in `auth/sarathi_registry.py`) and set the Stage 2 RS256 retirement date.
-2. **Alay / Prakash (DevOps):** Configure inline `AUTH_SARATHI_PINNED_KEYS`, `AUTH_SARATHI_CALLERS_JSON`, `AUTH_SARATHI_ENABLED=true`, `JWT_ALGORITHM=RS256,EdDSA`, and shared `MASTERDB_DATABASE_URL` in Staging/Dev; schedule `SarathiReplayStore().purge_expired_jtis()`.
-3. **TANTRA Team:** Implement `tantra.decision.v1` + `X-Sarathi-*` request signing, register TANTRA Core/Execution callers with Hemanth, and pass single-use `EdDSA` tokens to MasterDB.
-4. **RS256 Token Blocker (for Kavya):** No authorized RSA signing-key custodian or RS256 token issuance procedure exists in Sarathi v1.5; RS256 remains Stage 1 backward-compatible only.
+1. **Implementation Approval (PR #23 Merge — Kavy):** Approves merging `feat/vajra-sarathi-eddsa-auth` into `main` (code, tests, and Phase 13 E2E/audit documentation; `masterdb.read@v1` only).
+2. **Policy Activation Approval (Kavy + Hemanth):** Separate explicit approval required before flipping any of the 8 `confirmed: False` policies in `POLICY_OPERATION_MAP` (`auth/sarathi_registry.py`) to `confirmed: True` and registering matching caller policies.
+3. **Production Deployment Approval (Kavy + Alay / DevOps):** Separate explicit approval required before deploying Stage 1 Dual-Stack (`JWT_ALGORITHM=RS256,EdDSA`, `AUTH_SARATHI_ENABLED=true`, inline `AUTH_SARATHI_PINNED_KEYS`, inline `AUTH_SARATHI_CALLERS_JSON`, shared PostgreSQL `MASTERDB_DATABASE_URL`) or scheduling Stage 2 RS256 retirement.
+
+---
+
+## 4. Remaining External Dependencies
+
+1. **Alay / Prakash (DevOps):** Provision Staging/Dev env secrets per `MASTERDB_SARATHI_DEPLOYMENT_CHECKLIST.md` and schedule `SarathiReplayStore().purge_expired_jtis()`.
+2. **TANTRA Team:** Implement `tantra.decision.v1` + `X-Sarathi-*` request signing, register TANTRA Core/Execution callers with Hemanth, and pass single-use `EdDSA` tokens to MasterDB.
+3. **RS256 Token Blocker (for Kavya):** No authorized RSA signing-key custodian or RS256 token issuance procedure exists in Sarathi v1.5; RS256 remains Stage 1 legacy-compatible only.
