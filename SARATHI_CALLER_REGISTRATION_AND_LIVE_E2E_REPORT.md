@@ -39,7 +39,17 @@
 
 ---
 
-## 4. Live E2E Verification Checklist (Once Test Caller Is Registered)
+## 4. Phase 12 Preparation & Local Re-Verification (`6d21f7e`)
+
+- **Test Caller Registration Prepared:** See `SARATHI_TEST_CALLER_REGISTRATION.md` (`bhiv.masterdb.e2e_client.test.v1`, `k1`, 64-hex Ed25519 decision/request public keys, 64-hex SHA-256 API key hash; private keys & raw API key stored exclusively outside the repository).
+- **Live Integration Client Verified Offline:** `sarathi_e2e_client.py` passed offline verification (`OFFLINE_CLIENT_VERIFICATION_OK`) against both official non-production vectors and the generated `bhiv.masterdb.e2e_client.test.v1` keypairs.
+- **PostgreSQL 17 & Swagger UI Re-Verified on `6d21f7e`:**
+  - Dual instances (`127.0.0.1:8000` & `8001`) configured with official Sarathi pinned key `34c9360e...`, `bhiv.masterdb.e2e_client.test.v1` (`masterdb.read@v1` only), and `JWT_ALGORITHM=RS256,EdDSA`.
+  - Non-`/production/*` `GET /tantra/capabilities` verified `200` on first call, `401` on same-instance and cross-instance replay, and `[200, 401, 401, 401, 401, 401, 401, 401]` across an 8-thread concurrent race on shared PostgreSQL; unmapped `POST /bcaes/convergence/prd-1` returned `403`; unconfirmed `masterdb.vajra.write@v1` returned `401`.
+  - Swagger UI (`http://127.0.0.1:8000/docs`) re-verified `200` (`/health`, `/ready`, EdDSA `/production/health`) and `401` (unauth & replay).
+- **Live Token Issuance Status:** **Not attempted** — gated on Hemanth confirming registration of `bhiv.masterdb.e2e_client.test.v1`.
+
+## 5. Live E2E Verification Checklist (Once Test Caller Is Registered)
 
 1. `GET /tantra/capabilities` with fresh `masterdb.read@v1` token → `200`; 2nd call with same token on Instance A or B → `401 DENY:REPLAY`.
 2. `X-Sarathi-Token-Audience: workflow-executor` → Sarathi returns `403 ERR_TANTRA_AUDIENCE_NOT_ALLOWED`.

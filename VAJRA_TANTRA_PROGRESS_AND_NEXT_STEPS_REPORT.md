@@ -25,7 +25,11 @@
    - **Skipped (1):** `tests/test_production_verify_auth.py:331` (`pytest.skip(".env.dev not present")`).
 2. **Sarathi v1.5 EdDSA Security & Official Test Vector Suite (`tests/test_sarathi_eddsa_v15_security.py`):**
    - **12 passed, 0 failed** (`5.91s`), including `sarathi_nonprod_request_tantra_decision.json` and `sarathi_nonprod_signed_request_vector.json` cryptographic verification, non-`/production/*` single-consume (`/tantra/capabilities`), and startup hardening.
-3. **Code Quality & Hygiene:**
+3. **Phase 12 Local PostgreSQL 17 & Swagger UI Re-Verification (`6d21f7e`):**
+   - **Test Caller Registration & Offline Client:** `SARATHI_TEST_CALLER_REGISTRATION.md` created (`bhiv.masterdb.e2e_client.test.v1`, private keys/API key stored outside repo); `sarathi_e2e_client.py` passed `OFFLINE_CLIENT_VERIFICATION_OK`.
+   - **PostgreSQL 17 Dual-Instance (`127.0.0.1:8000` & `8001`):** `GET /tantra/capabilities` `200` → `401` (same & cross-instance replay), 8-thread concurrent race `[200, 401 x7]`, RS256 compatibility `200`, unmapped write `403`, unconfirmed policy `401`; Swagger UI `/docs` re-verified `200` & `401`.
+   - **Live Sarathi Token Issuance:** Not attempted (gated on Hemanth's registration confirmation).
+4. **Code Quality & Hygiene:**
    - `flake8 --max-line-length=120` on modified security modules: **exited `0`**.
    - `python -m compileall -q auth api governance security services middleware tests main.py`: **exited `0`**.
    - `git diff --check`: **exited `0`**.
