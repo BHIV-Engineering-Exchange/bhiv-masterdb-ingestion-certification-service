@@ -7,6 +7,8 @@ from typing import Dict, List, Optional
 
 from pydantic import BaseModel, Field
 
+from auth.models import find_privileged_roles
+
 
 # Proposed Policy Reference Matrix (awaiting final Hemanth caller confirmation for live rollout).
 POLICY_OPERATION_MAP: Dict[str, Dict[str, object]] = {
@@ -30,7 +32,17 @@ class SarathiAuthorizationError(Exception):
     """Raised when a Sarathi caller or policy reference is not authorized at MasterDB."""
 
 
-_FORBIDDEN_SERVICE_ROLES = {"admin", "bhiv-admin", "masterdb_admin", "governor", "ansh_gov_lead"}
+def _validate_caller_policy(caller: "SarathiCallerPolicy") -> None:
+    disallowed = find_privileged_roles(caller.roles, include_rs256_extras=True)
+    if disallowed:
+        raise SarathiAuthorizationError(
+            f"Sarathi caller '{caller.evaluator_id}' holds disallowed privileged role(s): {sorted(disallowed)}."
+        )
+    for scope in (caller.scopes or []):
+        if isinstance(scope, str) and "*" in scope:
+            raise SarathiAuthorizationError(
+                f"Sarathi caller '{caller.evaluator_id}' holds disallowed wildcard scope: '{scope}'."
+            )
 
 
 class SarathiCallerPolicy(BaseModel):
@@ -80,7 +92,12 @@ class SarathiCallerRegistry:
                 raise ValueError(f"Caller entry for '{eval_id}' must be a JSON object.")
             entry = dict(cfg)
             entry.setdefault("evaluator_id", str(eval_id))
-            parsed[str(eval_id)] = SarathiCallerPolicy(**entry)
+            policy_obj = SarathiCallerPolicy(**entry)
+            try:
+                _validate_caller_policy(policy_obj)
+            except SarathiAuthorizationError as exc:
+                raise ValueError(str(exc)) from exc
+            parsed[str(eval_id)] = policy_obj
         return cls(parsed)
 
     def get_caller(self, evaluator_id: str) -> Optional[SarathiCallerPolicy]:
@@ -124,10 +141,5 @@ class SarathiCallerRegistry:
             raise SarathiAuthorizationError(
                 f"Operation '{required_operation}' is not permitted for caller '{caller.evaluator_id}'."
             )
-        caller_roles = {r.strip().lower() for r in (caller.roles or []) if isinstance(r, str)}
-        disallowed = caller_roles & _FORBIDDEN_SERVICE_ROLES
-        if disallowed:
-            raise SarathiAuthorizationError(
-                f"Sarathi caller '{caller.evaluator_id}' holds disallowed privileged role(s): {sorted(disallowed)}."
-            )
+        _validate_caller_policy(caller)
         return caller

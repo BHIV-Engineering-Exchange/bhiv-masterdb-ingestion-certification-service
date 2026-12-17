@@ -55,7 +55,7 @@ class HealthResponse(BaseModel):
 def verify_token(body: VerifyTokenRequest, request: Request) -> VerifyTokenResponse:
     verifier: RS256JWTVerifier = request.app.state.verifier
     try:
-        payload = verifier.verify(body.token)
+        payload = verifier.verify(body.token, consume_replay=False)
     except JWTVerificationError as exc:
         raise HTTPException(status_code=401, detail=str(exc)) from exc
     return VerifyTokenResponse(

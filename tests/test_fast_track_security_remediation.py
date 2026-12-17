@@ -116,6 +116,7 @@ def test_f02_valid_2048_bit_base64_der_key_starts_up_and_enforces_claims_in_prod
     monkeypatch.setenv("AUTH_ISSUER", "tantra-sarathi")
     monkeypatch.setenv("AUTH_JWT_AUDIENCE", "masterdb")
     monkeypatch.setenv("AUTH_JWT_PUBLIC_KEY", f'"{b64_der}"')
+    monkeypatch.setenv("MASTERDB_STORAGE_DIR", str(tmp_path / "storage"))
 
     service = AuthService()
     assert service.is_production is True
@@ -130,6 +131,7 @@ def test_f02_valid_2048_bit_base64_der_key_starts_up_and_enforces_claims_in_prod
             "roles": ["ecosystem-reader"],
             "iat": now,
             "exp": now + 300,
+            "jti": "jti-f02-valid-1",
         },
         priv_2048_pem,
         algorithm="RS256",
@@ -149,7 +151,7 @@ def test_f02_valid_2048_bit_base64_der_key_starts_up_and_enforces_claims_in_prod
         service.decode_token(wrong_sig)
 
     wrong_iss = jwt.encode(
-        {"sub": "tantra-sarathi-reader", "iss": "untrusted", "aud": "masterdb", "roles": ["ecosystem-reader"], "exp": now + 300},
+        {"sub": "tantra-sarathi-reader", "iss": "untrusted", "aud": "masterdb", "roles": ["ecosystem-reader"], "exp": now + 300, "jti": "jti-wrong-iss"},
         priv_2048_pem,
         algorithm="RS256",
     )
@@ -157,7 +159,7 @@ def test_f02_valid_2048_bit_base64_der_key_starts_up_and_enforces_claims_in_prod
         service.decode_token(wrong_iss)
 
     wrong_aud = jwt.encode(
-        {"sub": "tantra-sarathi-reader", "iss": "tantra-sarathi", "aud": "wrong-aud", "roles": ["ecosystem-reader"], "exp": now + 300},
+        {"sub": "tantra-sarathi-reader", "iss": "tantra-sarathi", "aud": "wrong-aud", "roles": ["ecosystem-reader"], "exp": now + 300, "jti": "jti-wrong-aud"},
         priv_2048_pem,
         algorithm="RS256",
     )
@@ -407,7 +409,7 @@ def test_f06_non_string_sub_rejected(rsa_2048_pair):
             service.decode_token(token)
 
 
-def test_rs256_jwt_verifier_normalizes_and_validates_keys_consistently(rsa_2048_pair, rsa_1024_pair, monkeypatch):
+def test_rs256_jwt_verifier_normalizes_and_validates_keys_consistently(rsa_2048_pair, rsa_1024_pair, monkeypatch, tmp_path):
     """RS256JWTVerifier keeps _public_key_pem/_public_key consistent and validates prod keys fail-closed."""
     import base64
     from cryptography.hazmat.primitives.serialization import load_pem_public_key
@@ -431,11 +433,18 @@ def test_rs256_jwt_verifier_normalizes_and_validates_keys_consistently(rsa_2048_
 
     monkeypatch.setenv("ENVIRONMENT", "production")
     monkeypatch.setenv("AUTH_JWT_PUBLIC_KEY", f'"{b64_der}"')
+    monkeypatch.setenv("MASTERDB_STORAGE_DIR", str(tmp_path / "mw_storage"))
     prod_verifier = RS256JWTVerifier()
     assert prod_verifier._public_key == b64_der
     now = int(time.time())
     token = jwt.encode(
-        {"sub": "tantra-sarathi-reader", "jti": "jti-mw-1", "exp": now + 300},
+        {
+            "sub": "tantra-sarathi-reader",
+            "iss": "tantra-sarathi",
+            "aud": "masterdb",
+            "jti": "jti-mw-1",
+            "exp": now + 300,
+        },
         priv_2048_pem,
         algorithm="RS256",
     )

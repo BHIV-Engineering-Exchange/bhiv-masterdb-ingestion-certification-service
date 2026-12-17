@@ -85,6 +85,11 @@ def rs256_env(monkeypatch, tmp_path):
     main.auth_service._public_key_pem = None
 
     db_path = tmp_path / "vajra_rs256_integration.db"
+    replay_db_path = tmp_path / "vajra_rs256_replay.db"
+    monkeypatch.setenv("MASTERDB_DATABASE_URL", f"sqlite:///{replay_db_path}")
+    prev_replay = getattr(main.auth_service, "_sarathi_replay_store", None)
+    main.auth_service._sarathi_replay_store = None
+
     vajra_svc = VajraRepositoryService(database_url=f"sqlite:///{db_path}")
     prev_vajra = getattr(main.app.state, "vajra_service", None)
     main.app.state.vajra_service = vajra_svc
@@ -98,6 +103,7 @@ def rs256_env(monkeypatch, tmp_path):
     }
 
     main.app.state.vajra_service = prev_vajra
+    main.auth_service._sarathi_replay_store = prev_replay
     main.auth_service._public_key_pem = prev_pubkey
 
 
@@ -135,12 +141,9 @@ def test_rs256_vajra_intelligence_events_and_permission_status(rs256_env):
         )
     )
 
-    token = _sign_rs256_jwt(rs256_env["priv_pem"])
-    headers = {"Authorization": f"Bearer {token}"}
-
     events_resp = client.get(
         "/vajra/intelligence/events",
-        headers=headers,
+        headers={"Authorization": f"Bearer {_sign_rs256_jwt(rs256_env['priv_pem'])}"},
         params={"subject": subject, "scope": "events:read"},
     )
     assert events_resp.status_code == 200, events_resp.text
@@ -150,7 +153,7 @@ def test_rs256_vajra_intelligence_events_and_permission_status(rs256_env):
 
     status_resp = client.get(
         "/vajra/intelligence/permissions/status",
-        headers=headers,
+        headers={"Authorization": f"Bearer {_sign_rs256_jwt(rs256_env['priv_pem'])}"},
         params={"subject": subject, "scope": "events:read"},
     )
     assert status_resp.status_code == 200, status_resp.text
@@ -165,11 +168,11 @@ def test_rs256_vajra_intelligence_events_and_permission_status(rs256_env):
 
 def test_rs256_complete_tantra_capability_authorization_flow(rs256_env):
     client = rs256_env["client"]
-    token = _sign_rs256_jwt(rs256_env["priv_pem"])
-    headers = {"Authorization": f"Bearer {token}"}
+    def _hdr():
+        return {"Authorization": f"Bearer {_sign_rs256_jwt(rs256_env['priv_pem'])}"}
 
     # Step 1: GET /tantra/capabilities
-    caps_resp = client.get("/tantra/capabilities", headers=headers)
+    caps_resp = client.get("/tantra/capabilities", headers=_hdr())
     assert caps_resp.status_code == 200, caps_resp.text
     cap_ids = [c["capability_id"] for c in caps_resp.json()]
     assert "cap-mangrove-monitoring" in cap_ids
@@ -177,7 +180,7 @@ def test_rs256_complete_tantra_capability_authorization_flow(rs256_env):
     # Step 2: GET /tantra/capabilities/{capability_id}/contract
     contract_resp = client.get(
         "/tantra/capabilities/cap-mangrove-monitoring/contract",
-        headers=headers,
+        headers=_hdr(),
     )
     assert contract_resp.status_code == 200, contract_resp.text
     contract_body = contract_resp.json()
@@ -187,7 +190,7 @@ def test_rs256_complete_tantra_capability_authorization_flow(rs256_env):
     # Step 3: POST /tantra/access/request
     access_resp = client.post(
         "/tantra/access/request",
-        headers=headers,
+        headers=_hdr(),
         json={
             "application_id": "TANTRA",
             "capability_id": "cap-mangrove-monitoring",
@@ -203,7 +206,7 @@ def test_rs256_complete_tantra_capability_authorization_flow(rs256_env):
     # Step 4: POST /tantra/capabilities/{capability_id}/retrieve
     retrieve_resp = client.post(
         "/tantra/capabilities/cap-mangrove-monitoring/retrieve",
-        headers=headers,
+        headers=_hdr(),
         json={
             "application_id": "TANTRA",
             "access_token": grant["access_token"],
@@ -355,8 +358,8 @@ def test_rs256_rejects_missing_empty_or_unentitled_subject(rs256_env):
 
 def test_rs256_rejects_missing_or_empty_entitlement_env_for_tantra_reader(rs256_env, monkeypatch):
     client = rs256_env["client"]
-    token = _sign_rs256_jwt(rs256_env["priv_pem"])
-    headers = {"Authorization": f"Bearer {token}"}
+    def _hdr():
+        return {"Authorization": f"Bearer {_sign_rs256_jwt(rs256_env['priv_pem'])}"}
     body = {
         "application_id": "TANTRA",
         "capability_id": "cap-mangrove-monitoring",
@@ -364,21 +367,22 @@ def test_rs256_rejects_missing_or_empty_entitlement_env_for_tantra_reader(rs256_
     }
 
     monkeypatch.delenv("AUTH_ENTITLED_APPS_TANTRA_SARATHI_READER", raising=False)
-    assert client.post("/tantra/access/request", headers=headers, json=body).status_code == 403
+    assert client.post("/tantra/access/request", headers=_hdr(), json=body).status_code == 403
 
     monkeypatch.setenv("AUTH_ENTITLED_APPS_TANTRA_SARATHI_READER", "")
-    assert client.post("/tantra/access/request", headers=headers, json=body).status_code == 403
+    assert client.post("/tantra/access/request", headers=_hdr(), json=body).status_code == 403
 
 
 def test_rs256_tantra_retrieve_fails_closed_on_invalid_or_cross_actor_grant(rs256_env):
     client = rs256_env["client"]
     priv_pem = rs256_env["priv_pem"]
-    reader_headers = {"Authorization": f"Bearer {_sign_rs256_jwt(priv_pem)}"}
+    def _hdr():
+        return {"Authorization": f"Bearer {_sign_rs256_jwt(priv_pem)}"}
 
     # Missing grant credentials -> 403
     no_grant_resp = client.post(
         "/tantra/capabilities/cap-mangrove-monitoring/retrieve",
-        headers=reader_headers,
+        headers=_hdr(),
         json={"application_id": "TANTRA", "query_params": {"region": "sundarbans"}},
     )
     assert no_grant_resp.status_code == 403
@@ -386,7 +390,7 @@ def test_rs256_tantra_retrieve_fails_closed_on_invalid_or_cross_actor_grant(rs25
     # Obtain valid grant for tantra-sarathi-reader
     access_resp = client.post(
         "/tantra/access/request",
-        headers=reader_headers,
+        headers=_hdr(),
         json={
             "application_id": "TANTRA",
             "capability_id": "cap-mangrove-monitoring",
@@ -399,7 +403,7 @@ def test_rs256_tantra_retrieve_fails_closed_on_invalid_or_cross_actor_grant(rs25
     # Mismatched application_id -> 403
     wrong_app_resp = client.post(
         "/tantra/capabilities/cap-mangrove-monitoring/retrieve",
-        headers=reader_headers,
+        headers=_hdr(),
         json={
             "application_id": "OTHER_APP",
             "access_token": grant["access_token"],
@@ -450,22 +454,26 @@ def test_rs256_vajra_fail_closed_permissions_and_rbac_http(rs256_env):
     ).status_code == 401
 
     # ecosystem-reader omitting subject/scope -> 403; partial subject without scope -> 400
-    assert client.get("/vajra/intelligence/events", headers=reader_headers).status_code == 403
+    def _rhdr():
+        return {"Authorization": f"Bearer {_sign_rs256_jwt(rs256_env['priv_pem'])}"}
+
+    assert client.get("/vajra/intelligence/events", headers=_rhdr()).status_code == 403
     assert client.get(
         "/vajra/intelligence/events",
-        headers=reader_headers,
+        headers=_rhdr(),
         params={"subject": subject},
     ).status_code == 400
 
     # No permission record -> fail closed (403 on events, allowed=False on status)
+
     assert client.get(
         "/vajra/intelligence/events",
-        headers=reader_headers,
+        headers=_rhdr(),
         params={"subject": subject, "scope": "events:read"},
     ).status_code == 403
     missing_status = client.get(
         "/vajra/intelligence/permissions/status",
-        headers=reader_headers,
+        headers=_rhdr(),
         params={"subject": subject, "scope": "events:read"},
     )
     assert missing_status.status_code == 200
@@ -485,7 +493,7 @@ def test_rs256_vajra_fail_closed_permissions_and_rbac_http(rs256_env):
     )
     assert client.get(
         "/vajra/intelligence/events",
-        headers=reader_headers,
+        headers=_rhdr(),
         params={"subject": subject, "scope": "events:read", "requester": "trusted-other-requester"},
     ).status_code == 403
 
@@ -503,12 +511,12 @@ def test_rs256_vajra_fail_closed_permissions_and_rbac_http(rs256_env):
         )
         assert client.get(
             "/vajra/intelligence/events",
-            headers=reader_headers,
+            headers=_rhdr(),
             params={"subject": subject, "scope": "events:read"},
         ).status_code == 403
         status_resp = client.get(
             "/vajra/intelligence/permissions/status",
-            headers=reader_headers,
+            headers=_rhdr(),
             params={"subject": subject, "scope": "events:read"},
         )
         assert status_resp.status_code == 200
@@ -516,11 +524,11 @@ def test_rs256_vajra_fail_closed_permissions_and_rbac_http(rs256_env):
         assert status_resp.json()["state"] == state.value
 
     # Admin/operator VAJRA and TANTRA endpoints must reject ecosystem-reader -> 403
-    assert client.get("/vajra/users", headers=reader_headers).status_code == 403
-    assert client.get("/vajra/permissions", headers=reader_headers).status_code == 403
+    assert client.get("/vajra/users", headers=_rhdr()).status_code == 403
+    assert client.get("/vajra/permissions", headers=_rhdr()).status_code == 403
     assert client.post(
         "/vajra/permissions",
-        headers=reader_headers,
+        headers=_rhdr(),
         json={
             "subject": subject,
             "requester": "tantra-sarathi-reader",
@@ -532,7 +540,7 @@ def test_rs256_vajra_fail_closed_permissions_and_rbac_http(rs256_env):
     ).status_code == 403
     assert client.post(
         "/vajra/audit",
-        headers=reader_headers,
+        headers=_rhdr(),
         json={
             "trace_id": "tr-rs256-aud-write",
             "request_id": "req-rs256-aud-write",
@@ -545,10 +553,10 @@ def test_rs256_vajra_fail_closed_permissions_and_rbac_http(rs256_env):
             "status": "completed",
         },
     ).status_code == 403
-    assert client.get("/vajra/audit/verify", headers=reader_headers).status_code == 403
+    assert client.get("/vajra/audit/verify", headers=_rhdr()).status_code == 403
     assert client.post(
         "/tantra/datasets/register",
-        headers=reader_headers,
+        headers=_rhdr(),
         json={
             "dataset_id": "ds-unauth-reg",
             "dataset_version": "1.0",

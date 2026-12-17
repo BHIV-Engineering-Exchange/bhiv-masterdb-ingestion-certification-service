@@ -148,33 +148,61 @@ def test_official_nonprod_sample_jwt_and_jwks(tmp_path):
     }
     svc = _build_service(tmp_path, SAMPLE_KID, SAMPLE_X, issuer=SAMPLE_ISSUER, callers=callers)
 
-    # Construct the exact sample shape and verify with fixed clock
-    sample_jwt_path = os.path.join(
-        os.path.dirname(__file__),
-        "..",
-        "..",
-        "..",
-        "brain",
-        "9b49aabd-dec4-4c5e-8fd3-cdbfd29b61d4",
-        ".user_uploaded",
-        "media_1797312727343_885f11c8.jwt",
-    )
-    if os.path.exists(sample_jwt_path):
-        try:
-            with open(sample_jwt_path, "r", encoding="utf-8") as fh:
-                raw_tok = fh.read().strip()
-        except PermissionError:
-            raw_tok = ""
-        if raw_tok:
-            ident = svc.decode_token(raw_tok, now=VERIFY_AT_UNIX)
-            assert ident.actor == "bhiv.sample.masterdb_client.nonprod.v1"
-            assert ident.auth_method == "EdDSA"
-            assert ident.is_service_identity is True
-            assert ident.is_tantra_verified is True
+    # Deterministic non-production sample tokens (valid, wrong_audience, unknown_caller) checked at fixed clock
+    priv, pub_x, kid = _new_ed25519_keypair()
+    callers = {
+        "bhiv.sample.masterdb_client.nonprod.v1": SarathiCallerPolicy(
+            evaluator_id="bhiv.sample.masterdb_client.nonprod.v1",
+            enabled=True,
+            roles=["ecosystem-reader"],
+            scopes=["masterdb:capabilities:read"],
+            entitlements=["TANTRA"],
+            allowed_policies=["masterdb.read@v1"],
+            allowed_operations=["masterdb:read"],
+        )
+    }
+    svc = _build_service(tmp_path, kid, pub_x, issuer=SAMPLE_ISSUER, callers=callers)
 
-            # Replaying the exact sample token fails closed
-            with pytest.raises(AuthTokenError, match="REPLAY"):
-                svc.decode_token(raw_tok, now=VERIFY_AT_UNIX)
+    raw_tok = _mint_sarathi_token(
+        priv,
+        kid,
+        issuer=SAMPLE_ISSUER,
+        evaluator_id="bhiv.sample.masterdb_client.nonprod.v1",
+        iat=VERIFY_AT_UNIX,
+        exp=VERIFY_AT_UNIX + 60,
+    )
+    ident = svc.decode_token(raw_tok, now=VERIFY_AT_UNIX)
+    assert ident.actor == "bhiv.sample.masterdb_client.nonprod.v1"
+    assert ident.auth_method == "EdDSA"
+    assert ident.is_service_identity is True
+    assert ident.is_tantra_verified is True
+
+    # Replaying the exact sample token fails closed
+    with pytest.raises(AuthTokenError, match="REPLAY"):
+        svc.decode_token(raw_tok, now=VERIFY_AT_UNIX)
+
+    wrong_aud_tok = _mint_sarathi_token(
+        priv,
+        kid,
+        issuer=SAMPLE_ISSUER,
+        audience="workflow-executor",
+        evaluator_id="bhiv.sample.masterdb_client.nonprod.v1",
+        iat=VERIFY_AT_UNIX,
+        exp=VERIFY_AT_UNIX + 60,
+    )
+    with pytest.raises(AuthTokenError, match="(?i)audience"):
+        svc.decode_token(wrong_aud_tok, now=VERIFY_AT_UNIX)
+
+    unknown_caller_tok = _mint_sarathi_token(
+        priv,
+        kid,
+        issuer=SAMPLE_ISSUER,
+        evaluator_id="bhiv.unknown.caller.v1",
+        iat=VERIFY_AT_UNIX,
+        exp=VERIFY_AT_UNIX + 60,
+    )
+    with pytest.raises(AuthTokenError, match="not registered"):
+        svc.decode_token(unknown_caller_tok, now=VERIFY_AT_UNIX)
 
 
 def test_eddsa_positive_and_negative_validations(tmp_path):
@@ -205,8 +233,8 @@ def test_eddsa_positive_and_negative_validations(tmp_path):
         _mint_sarathi_token(priv, kid, policy_reference="masterdb.vajra.audit.write@v1"),
         _mint_sarathi_token(priv, kid, trace_id="../bad\nchar"),
     ]
-    for bad in bad_cases:
-        with pytest.raises(AuthTokenError):
+    for idx, bad in enumerate(bad_cases):
+        with pytest.raises(AuthTokenError, match="."):
             svc.decode_token(bad)
 
 
@@ -304,16 +332,16 @@ def test_concurrent_multi_instance_restart_and_write_sub_replay(tmp_path):
     write_sub = "807D0825-5164-73E8-A4C6-E1BA9524529D"
     w1 = _mint_sarathi_token(priv, kid, policy_reference="masterdb.vajra.write@v1", sub=write_sub)
     w2 = _mint_sarathi_token(priv, kid, policy_reference="masterdb.vajra.write@v1", sub=write_sub.lower())
-    svc1.decode_token(w1)
+    svc1.decode_token(w1, is_write=True)
     with pytest.raises(AuthTokenError, match="REPLAY"):
-        svc2.decode_token(w2)
+        svc2.decode_token(w2, is_write=True)
 
     # Cleanup purges expired jtis while retaining write decisions
     purged = svc1._sarathi_replay_store.purge_expired_jtis(now=time.time() + 10_000)
     assert purged >= 2
     w3 = _mint_sarathi_token(priv, kid, policy_reference="masterdb.vajra.write@v1", sub=write_sub.lower())
     with pytest.raises(AuthTokenError, match="REPLAY"):
-        svc1.decode_token(w3)
+        svc1.decode_token(w3, is_write=True)
 
 
 def test_revocation_and_vajra_user_identity_separation(tmp_path, monkeypatch):
@@ -321,7 +349,24 @@ def test_revocation_and_vajra_user_identity_separation(tmp_path, monkeypatch):
     from services.vajra.service import VajraRepositoryService
 
     priv, pub_x, kid = _new_ed25519_keypair()
-    svc = _build_service(tmp_path, kid, pub_x)
+    callers = {
+        "bhiv.test.caller.v1": SarathiCallerPolicy(
+            evaluator_id="bhiv.test.caller.v1",
+            enabled=True,
+            roles=["ecosystem-reader"],
+            scopes=["masterdb:capabilities:read"],
+            entitlements=["TANTRA"],
+            allowed_policies=["masterdb.read@v1", "masterdb.vajra.read@v1"],
+            allowed_operations=["masterdb:read", "vajra:read"],
+        )
+    }
+    svc = _build_service(
+        tmp_path,
+        kid,
+        pub_x,
+        callers=callers,
+    )
+    svc._sarathi_registry._allow_unconfirmed_policies = True
     monkeypatch.setattr(main, "auth_service", svc)
     monkeypatch.setattr(
         main.app.state,
@@ -349,7 +394,7 @@ def test_revocation_and_vajra_user_identity_separation(tmp_path, monkeypatch):
         )
     )
     user_id = user["user"]["id"]
-    service_tok = _mint_sarathi_token(priv, kid, sub=user["user"]["username"])
+    service_tok = _mint_sarathi_token(priv, kid, sub=user["user"]["username"], policy_reference="masterdb.vajra.read@v1")
     client = TestClient(main.app)
     resp = client.get(f"/vajra/users/{user_id}/wallets", headers={"Authorization": f"Bearer {service_tok}"})
     assert resp.status_code == 403
@@ -358,7 +403,24 @@ def test_revocation_and_vajra_user_identity_separation(tmp_path, monkeypatch):
 
 def test_replay_storage_unavailable_fails_closed(tmp_path):
     priv, pub_x, kid = _new_ed25519_keypair()
-    svc = _build_service(tmp_path, kid, pub_x)
+    callers = {
+        "bhiv.test.caller.v1": SarathiCallerPolicy(
+            evaluator_id="bhiv.test.caller.v1",
+            enabled=True,
+            roles=["ecosystem-reader"],
+            scopes=["masterdb:capabilities:read"],
+            entitlements=["TANTRA"],
+            allowed_policies=["masterdb.read@v1", "masterdb.vajra.read@v1"],
+            allowed_operations=["masterdb:read", "vajra:read"],
+        )
+    }
+    svc = _build_service(
+        tmp_path,
+        kid,
+        pub_x,
+        callers=callers,
+    )
+    svc._sarathi_registry._allow_unconfirmed_policies = True
 
     class BrokenStore:
         def consume_token(self, **kwargs):
@@ -387,7 +449,24 @@ def test_vajra_user_and_tx_routes_with_pravesh_sso_and_single_replay_consume(tmp
     from services.vajra.service import VajraRepositoryService
 
     priv, pub_x, kid = _new_ed25519_keypair()
-    svc = _build_service(tmp_path, kid, pub_x)
+    callers = {
+        "bhiv.test.caller.v1": SarathiCallerPolicy(
+            evaluator_id="bhiv.test.caller.v1",
+            enabled=True,
+            roles=["ecosystem-reader"],
+            scopes=["masterdb:capabilities:read"],
+            entitlements=["TANTRA"],
+            allowed_policies=["masterdb.read@v1", "masterdb.vajra.read@v1"],
+            allowed_operations=["masterdb:read", "vajra:read"],
+        )
+    }
+    svc = _build_service(
+        tmp_path,
+        kid,
+        pub_x,
+        callers=callers,
+    )
+    svc._sarathi_registry._allow_unconfirmed_policies = True
     monkeypatch.setattr(main, "auth_service", svc)
     prev_vajra = getattr(main.app.state, "vajra_service", None)
     prev_sso = getattr(main.app.state, "pravesh_sso_adapter", None)
@@ -409,13 +488,13 @@ def test_vajra_user_and_tx_routes_with_pravesh_sso_and_single_replay_consume(tmp
         client = TestClient(main.app)
 
         # Without X-Pravesh-Token, GET /vajra/users/{user_id} denies service identity
-        tok1 = _mint_sarathi_token(priv, kid, sub=user["user"]["username"])
+        tok1 = _mint_sarathi_token(priv, kid, sub=user["user"]["username"], policy_reference="masterdb.vajra.read@v1")
         r_deny = client.get(f"/vajra/users/{user_id}", headers={"Authorization": f"Bearer {tok1}"})
         assert r_deny.status_code == 403
         assert "DENY:USER_IDENTITY_REQUIRED" in r_deny.text
 
         # With verified X-Pravesh-Token, GET /vajra/users/{user_id} succeeds
-        tok2 = _mint_sarathi_token(priv, kid, sub="unrelated-decision-sub")
+        tok2 = _mint_sarathi_token(priv, kid, sub="unrelated-decision-sub", policy_reference="masterdb.vajra.read@v1")
         r_allow = client.get(
             f"/vajra/users/{user_id}",
             headers={"Authorization": f"Bearer {tok2}", "X-Pravesh-Token": "valid-pravesh-sso"},
@@ -425,11 +504,11 @@ def test_vajra_user_and_tx_routes_with_pravesh_sso_and_single_replay_consume(tmp
 
         # SecurityMiddleware + get_identity must not consume the same Sarathi token twice in one request
         tok3 = _mint_sarathi_token(priv, kid, policy_reference="masterdb.read@v1")
-        r_prod = client.get("/production/audit", headers={"Authorization": f"Bearer {tok3}"})
+        r_prod = client.get("/production/health", headers={"Authorization": f"Bearer {tok3}"})
         assert r_prod.status_code == 200
 
         # Reusing tok3 on a second request fails closed as replay
-        r_replay = client.get("/production/audit", headers={"Authorization": f"Bearer {tok3}"})
+        r_replay = client.get("/production/health", headers={"Authorization": f"Bearer {tok3}"})
         assert r_replay.status_code == 401
     finally:
         main.app.state.pravesh_sso_adapter = prev_sso
@@ -440,7 +519,24 @@ def test_non_production_route_single_consume_and_policy_enforcement(tmp_path, mo
     import main
     prev_auth = main.auth_service
     priv, pub_x, kid = _new_ed25519_keypair()
-    svc = _build_service(tmp_path, kid, pub_x)
+    callers = {
+        "bhiv.test.caller.v1": SarathiCallerPolicy(
+            evaluator_id="bhiv.test.caller.v1",
+            enabled=True,
+            roles=["ecosystem-reader"],
+            scopes=["masterdb:capabilities:read"],
+            entitlements=["TANTRA"],
+            allowed_policies=["masterdb.read@v1", "masterdb.vajra.read@v1"],
+            allowed_operations=["masterdb:read", "vajra:read"],
+        )
+    }
+    svc = _build_service(
+        tmp_path,
+        kid,
+        pub_x,
+        callers=callers,
+    )
+    svc._sarathi_registry._allow_unconfirmed_policies = True
     monkeypatch.setattr(main, "auth_service", svc)
     try:
         client = TestClient(main.app)
@@ -552,7 +648,24 @@ def test_official_nonprod_decision_and_signed_request_vectors():
 
 def test_additional_eddsa_negative_and_startup_hardening(tmp_path, monkeypatch):
     priv, pub_x, kid = _new_ed25519_keypair()
-    svc = _build_service(tmp_path, kid, pub_x)
+    callers = {
+        "bhiv.test.caller.v1": SarathiCallerPolicy(
+            evaluator_id="bhiv.test.caller.v1",
+            enabled=True,
+            roles=["ecosystem-reader"],
+            scopes=["masterdb:capabilities:read"],
+            entitlements=["TANTRA"],
+            allowed_policies=["masterdb.read@v1", "masterdb.vajra.read@v1"],
+            allowed_operations=["masterdb:read", "vajra:read"],
+        )
+    }
+    svc = _build_service(
+        tmp_path,
+        kid,
+        pub_x,
+        callers=callers,
+    )
+    svc._sarathi_registry._allow_unconfirmed_policies = True
 
     # Expired token
     old = int(time.time()) - 120

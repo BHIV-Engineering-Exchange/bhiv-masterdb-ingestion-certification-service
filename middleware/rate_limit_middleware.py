@@ -54,13 +54,6 @@ def _extract_key(request: Request, auth_service: Optional[Any] = None) -> str:
                     identity = svc.decode_token(token, consume_replay=False)
                     if identity.actor:
                         return f"actor:{identity.actor}"
-                except TypeError:
-                    try:
-                        identity = svc.decode_token(token)
-                        if identity.actor:
-                            return f"actor:{identity.actor}"
-                    except Exception:
-                        pass
                 except Exception as exc:
                     if "HS256 symmetric tokens are rejected in production mode" in str(exc):
                         try:
