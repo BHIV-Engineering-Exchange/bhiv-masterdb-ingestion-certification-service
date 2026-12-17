@@ -432,6 +432,12 @@ def test_fallback_selection_all_deprecated(tmp_path):
     assert ref["package_id"] == pkg2.package_id
     assert ref["dataset_version"] == "2.0.0"
 
+    # Explicit timestamp-tie regression: identical created_at must deterministically prefer 2.0.0
+    pkg2.created_at = pkg1.created_at
+    ref_tie = dataset_retrieval.reference("ds-all-dep")
+    assert ref_tie["package_id"] == pkg2.package_id
+    assert ref_tie["dataset_version"] == "2.0.0"
+
 
 def test_reference_policy_restricted_when_certification_report_rejected(tmp_path):
     registry, knowledge_objects, retrieval, dataset_retrieval = make_services(tmp_path)

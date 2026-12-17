@@ -4,7 +4,7 @@ from pathlib import Path
 import re
 from typing import Any, Dict, List, Optional
 
-_SAFE_SEGMENT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+_SAFE_SEGMENT_RE = re.compile(r"^[A-Za-z0-9_-][A-Za-z0-9._-]{0,127}$")
 
 
 def _validate_safe_segment(value: str, label: str = "identifier") -> str:

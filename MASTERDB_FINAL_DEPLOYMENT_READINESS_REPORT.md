@@ -1,41 +1,28 @@
 # MasterDB Final Deployment Readiness Report
 
 **Date:** 2026-12-17  
-**Repositories / PRs:**
-- **PR #24 (`fix/artifactstore-path-traversal` -> `main`, `d6e431f`):** Urgent `ArtifactStore` path-containment & `request_id` validation hotfix (`OPEN`, `MERGEABLE`, `CLEAN`, awaiting review).
-- **PR #25 (`feat/vajra-sarathi-eddsa-auth` -> `main`):** Phase 14 RS256, production route, write replay, VAJRA hardening, and final role-normalization / `MASTERDB_ENV` fixes (`OPEN`, `MERGEABLE`, `CLEAN`, awaiting review).
+**Integrated `main` Baseline:**
+- **PR #26 (`fix/cicd-deployment-governance`):** **MERGED** (`d520f7ac12cafc05e2354f89de3e0351dd3097c6` @ `2026-12-17T09:26:40Z`; post-merge CI run `50020500354` **PASSED** without auto-deploy).
+- **PR #24 (`fix/artifactstore-path-traversal`):** **MERGED** (`6c672ccb67a54aafb60cf0c8f82ef8ee037e698c` @ `2026-12-17T09:32:30Z`).
+- **PR #25 (`feat/vajra-sarathi-eddsa-auth` -> `main`):** Synchronized with latest `origin/main` (`6c672cc`), preserving PR #24's `_SAFE_SEGMENT_RE` (`^[A-Za-z0-9_-][A-Za-z0-9._-]{0,127}$`) and all PR #26 deployment governance controls (`.github/workflows/cicd.yml`, `.github/workflows/deploy-production.yml`, `scripts/vm_deploy_rollback.sh`, `tests/test_cicd_deployment_governance.py`).
 
 ---
 
-## 1. Summary of Completed Remediation & Verification
+## 1. Post-Merge PR #25 Verification & Governance Summary
 
-1. **PR #24 (`ArtifactStore` Hotfix):**
-   - Path containment & 1–64 char `request_id` validation verified (`82 passed` focused, `1,185 passed, 1 skipped, 0 failed` full regression).
-   - Auto-deploy warning documented in [MASTERDB_PR24_DEPLOYMENT_AND_ROLLBACK_PLAN.md](MASTERDB_PR24_DEPLOYMENT_AND_ROLLBACK_PLAN.md): `.github/workflows/cicd.yml` auto-deploys on `push` to `main`.
-2. **PR #25 (Role Case-Normalization & `MASTERDB_ENV` Fixes):**
-   - Added shared normalized helpers (`normalize_roles`, `get_privileged_roles_lower`, `find_privileged_roles`) in `auth/models.py` derived from `ADMIN_ROLES | OPERATOR_ROLES` (+ `EXTRA_FORBIDDEN_RS256_ROLES`).
-   - Enforced normalized role checks in `auth/service.py`, `security/middleware.py`, `auth/dependencies.py`, `auth/sarathi_registry.py`, and `api/vajra.py` (covering `FOREST_OFFICER`, `ADMIN`, and mixed-case variants).
-   - Updated `api/vajra.py`'s `_is_admin_or_operator()` and `auth/dependencies.py`'s `require_admin_operator()` to use `is_production_env()` from `services/vajra/schema.py` so `MASTERDB_ENV=production` is honored even when `ENVIRONMENT`/`APP_ENV` are unset.
-3. **Live Sarathi Staging E2E Verification (`2026-12-17T06:16:09Z` – `06:20:43Z`):**
-   - **18/18 PASSED** against live `https://sarathi.blackholeinfiverse.com` and two staging MasterDB instances (`:8000`, `:8001`) backed by PostgreSQL 17. See [SARATHI_FINAL_STAGING_VERIFICATION_REPORT.md](SARATHI_FINAL_STAGING_VERIFICATION_REPORT.md) and [SARATHI_AUDIT_CORRELATION_REPORT.md](SARATHI_AUDIT_CORRELATION_REPORT.md).
-4. **PR #25 Local Quality & Regression Results:**
-   - **Focused security suites (`test_pr25_role_and_env_hardening.py`, `test_sarathi_eddsa_v15_security.py`, `test_vajra_tantra_rs256_integration.py`, `test_vajra_masterdb.py`, `test_artifact_store_security.py`):** **106 passed, 0 failed** (`80.76s`).
-   - **Complete pytest regression suite (no exclusions):** **1,209 passed, 1 skipped, 0 failed** (`938.08s` / `0:15:38`; 1 skip is `tests/test_production_verify_auth.py` when `.env.dev` is absent).
-   - **`compileall`, `git diff --check`, secret scan:** Exit `0` (`0` secret hits).
-   - **`flake8 --max-line-length=120`:** `0` errors on `auth/models.py`, `auth/sarathi_registry.py`, `security/middleware.py`, and `tests/test_pr25_role_and_env_hardening.py`.
+- **RS256 & VAJRA Hardening:** Normalized privileged role blocking (`FOREST_OFFICER`, `ADMIN`, mixed-case variants) across `auth/models.py`, `auth/service.py`, `security/middleware.py`, `auth/dependencies.py`, `auth/sarathi_registry.py`, and `api/vajra.py`; `MASTERDB_ENV=production` honored via `is_production_env()`.
+- **Post-Merge Revalidation on Synchronized PR #25:**
+  - **Focused Security, Replay, VAJRA, RS256, ArtifactStore & Governance Suites (`6` test files):** **121 passed, 0 failed** (`52.20s`).
+  - **Complete Local Regression Suite (`pytest --tb=short -q`, no exclusions):** **1,224 passed, 1 skipped, 0 failed** (`416.49s` / `0:06:56`; 1 skip is `tests/test_production_verify_auth.py` when `.env.dev` is absent).
+- **Fail-Closed Policy Matrix:** All 8 unconfirmed policies in `auth/sarathi_registry.py` (`POLICY_OPERATION_MAP`) remain `confirmed: False`.
+- **RS256 Compatibility:** Preserved for non-privileged `ecosystem-reader` consumers until Milestone M1–M7 completion and explicit Kavy sign-off (`MASTERDB_RS256_DEPRECATION_PLAN.md`).
+- **Test Caller Scope:** `bhiv.masterdb.e2e_client.test.v1` remains suspended / staging-only.
 
 ---
 
-## 2. Governance & Policy Status
+## 2. Remaining External Blockers Before Production Deployment
 
-- **Unconfirmed Policies:** All 8 unconfirmed policies in `auth/sarathi_registry.py` (`POLICY_OPERATION_MAP`) remain `confirmed: False` and fail-closed.
-- **RS256 Compatibility:** Preserved for non-privileged `ecosystem-reader` tokens; milestone-based retirement plan documented in [MASTERDB_RS256_DEPRECATION_PLAN.md](MASTERDB_RS256_DEPRECATION_PLAN.md) with no arbitrary retirement date.
-- **Test Caller:** `bhiv.masterdb.e2e_client.test.v1` remains staging-only.
-
----
-
-## 3. Remaining External Approvals Required Before Merge / Production Rollout
-
-1. **Kavy — PR #24 & PR #25 Code Review & Merge Approval:** Note that `.github/workflows/cicd.yml` runs `Deploy to VM` automatically on `push` to `main` unless GitHub Environment required reviewers are configured first.
-2. **Hemanth — Audit Correlation Sign-Off:** Confirm the `trace_id` and `X-Sarathi-Execution-ID` entries in [SARATHI_AUDIT_CORRELATION_REPORT.md](SARATHI_AUDIT_CORRELATION_REPORT.md) match Sarathi production audit logs.
-3. **Governance / Consumer Sign-Off (Future):** Policy activation for the 8 `confirmed: False` policies and Stage 2 RS256 retirement (`JWT_ALGORITHM=EdDSA`) remain gated on explicit authorization per [MASTERDB_RS256_DEPRECATION_PLAN.md](MASTERDB_RS256_DEPRECATION_PLAN.md).
+1. **Kavy (Repo Admin):** Create GitHub `production` Environment (Required Reviewers, Prevent self-review, `main`-only, admin bypass disabled), configure `main` branch protection, and authorize merge of **PR #25**.
+2. **Alay (DevOps):** Provide production VM NTP evidence (`timedatectl` / `chronyc`), verify `.env` against `MASTERDB_PRODUCTION_CONFIGURATION_CHECKLIST.md`, and run the live Docker container rollback smoke check on staging/VM.
+3. **Consumer Owners (Milestone M2):** Complete external repo audits for TANTRA Core, TANTRA Execution, and external Python helper; migrate `bhiv-cmo-agent` off cached/static RS256 tokens.
+4. **Hemanth (Sarathi):** Confirm audit correlation sign-off on PR #25.
