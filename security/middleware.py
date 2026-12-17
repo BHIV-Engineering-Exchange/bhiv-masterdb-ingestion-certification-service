@@ -218,11 +218,10 @@ class RS256JWTVerifier:
                 raise JWTVerificationError(f"Untrusted or invalid token audience: {aud}")
 
         if self.is_production:
-            from auth.models import ADMIN_ROLES, OPERATOR_ROLES
-            privileged_roles = ADMIN_ROLES | OPERATOR_ROLES | {"masterdb_admin", "governor", "ansh_gov_lead"}
+            from auth.models import find_privileged_roles
             raw_roles = payload.get("roles") or []
             if isinstance(raw_roles, list):
-                found_priv = {str(r).strip().lower() for r in raw_roles if isinstance(r, str)} & privileged_roles
+                found_priv = find_privileged_roles(raw_roles, include_rs256_extras=True)
                 if found_priv:
                     raise JWTVerificationError(
                         f"Legacy RS256 tokens cannot carry privileged roles in production: {sorted(found_priv)}"

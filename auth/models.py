@@ -1,16 +1,33 @@
 """
 Auth — data models.
 """
-from typing import Dict, List, Optional
+from typing import Dict, Iterable, List, Optional, Set
 
 from pydantic import BaseModel, Field
 
-ADMIN_ROLES = {"bhiv-admin", "admin"}
-OPERATOR_ROLES = {"operator", "bcaes-editor", "ingest:operator", "engineer"}
-VIEWER_ROLES = {"viewer", "dashboard-viewer", "ecosystem-reader"}
 ADMIN_ROLES = {"bhiv-admin", "admin", "ADMIN"}
 OPERATOR_ROLES = {"operator", "bcaes-editor", "ingest:operator", "engineer", "FOREST_OFFICER"}
 VIEWER_ROLES = {"viewer", "dashboard-viewer", "ecosystem-reader", "FIELD_AGENT"}
+EXTRA_FORBIDDEN_RS256_ROLES = {"masterdb_admin", "governor", "ansh_gov_lead"}
+
+
+def normalize_roles(roles: Optional[Iterable[str]]) -> Set[str]:
+    """Return stripped lowercase role names from an iterable."""
+    return {r.strip().lower() for r in (roles or []) if isinstance(r, str) and r.strip()}
+
+
+def get_privileged_roles_lower(include_rs256_extras: bool = False) -> Set[str]:
+    """Return normalized lowercase privileged roles derived from ADMIN_ROLES and OPERATOR_ROLES."""
+    base = ADMIN_ROLES | OPERATOR_ROLES
+    if include_rs256_extras:
+        base = base | EXTRA_FORBIDDEN_RS256_ROLES
+    return normalize_roles(base)
+
+
+def find_privileged_roles(roles: Optional[Iterable[str]], include_rs256_extras: bool = False) -> Set[str]:
+    """Return normalized privileged roles present in the supplied role iterable."""
+    return normalize_roles(roles) & get_privileged_roles_lower(include_rs256_extras=include_rs256_extras)
+
 
 # Explicit mapping of roles to permissions / scopes
 ROLE_PERMISSIONS: Dict[str, List[str]] = {

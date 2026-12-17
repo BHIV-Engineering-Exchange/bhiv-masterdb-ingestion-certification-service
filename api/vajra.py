@@ -10,7 +10,8 @@ import os
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, status
 
 from auth.dependencies import get_identity, require_admin_operator
-from auth.models import ADMIN_ROLES, OPERATOR_ROLES, AuthIdentity
+from auth.models import AuthIdentity, find_privileged_roles
+from services.vajra.schema import is_production_env
 from services.vajra.adapters import (
     HttpPraveshSSOAdapter,
     PraveshSSOAdapter,
@@ -85,14 +86,13 @@ def _issue_wallet_token(request: Request, username: str) -> Dict[str, Any]:
 def _is_admin_or_operator(identity: AuthIdentity) -> bool:
     if identity.is_service_identity:
         return False
-    env_mode = (os.environ.get("ENVIRONMENT") or os.environ.get("APP_ENV") or "").strip().lower()
-    is_prod = env_mode in ("production", "prod")
+    is_prod = is_production_env()
     admin_actors = set() if is_prod else {
         a.strip().lower()
         for a in os.environ.get("AUTH_ADMIN_ACTORS", "admin,bhiv-admin,ops,kavy").split(",")
         if a.strip()
     }
-    return bool(set(identity.roles) & (ADMIN_ROLES | OPERATOR_ROLES)) or (
+    return bool(find_privileged_roles(identity.roles)) or (
         identity.actor.lower() in admin_actors
     )
 

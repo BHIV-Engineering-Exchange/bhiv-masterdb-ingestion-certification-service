@@ -6,7 +6,8 @@ from typing import Dict, Optional, Tuple
 from fastapi import Depends, HTTPException, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
-from auth.models import AuthIdentity, ADMIN_ROLES, OPERATOR_ROLES
+from auth.models import AuthIdentity, find_privileged_roles
+from services.vajra.schema import is_production_env
 from auth.sarathi_registry import POLICY_OPERATION_MAP, SarathiAuthorizationError
 from auth.sarathi_replay import SarathiReplayError, SarathiReplayStorageError
 from auth.service import AuthService, AuthTokenError, log_security_decision
@@ -229,19 +230,13 @@ get_identity = build_identity_dependency(_default_auth_service)
 # Dependency to enforce admin/operator roles
 def require_admin_operator(identity: AuthIdentity = Depends(get_identity)):
     """Ensures the caller has an admin or operator role."""
-    env_mode = (
-        os.environ.get("ENVIRONMENT")
-        or os.environ.get("APP_ENV")
-        or os.environ.get("MASTERDB_ENV")
-        or ""
-    ).strip().lower()
-    is_prod = env_mode in ("production", "prod")
+    is_prod = is_production_env()
     admin_actors = set() if is_prod else {
         a.strip().lower()
         for a in os.environ.get("AUTH_ADMIN_ACTORS", "admin,bhiv-admin,ops,kavy").split(",")
         if a.strip()
     }
-    if not (set(identity.roles) & (ADMIN_ROLES | OPERATOR_ROLES)) and (identity.actor.lower() not in admin_actors):
+    if not find_privileged_roles(identity.roles) and (identity.actor.lower() not in admin_actors):
         raise HTTPException(status_code=403, detail="DENY:INSUFFICIENT_ROLE")
     return identity
 

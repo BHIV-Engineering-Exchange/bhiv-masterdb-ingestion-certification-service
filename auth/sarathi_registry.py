@@ -7,6 +7,8 @@ from typing import Dict, List, Optional
 
 from pydantic import BaseModel, Field
 
+from auth.models import find_privileged_roles
+
 
 # Proposed Policy Reference Matrix (awaiting final Hemanth caller confirmation for live rollout).
 POLICY_OPERATION_MAP: Dict[str, Dict[str, object]] = {
@@ -30,22 +32,8 @@ class SarathiAuthorizationError(Exception):
     """Raised when a Sarathi caller or policy reference is not authorized at MasterDB."""
 
 
-_FORBIDDEN_SERVICE_ROLES = {
-    "admin",
-    "bhiv-admin",
-    "masterdb_admin",
-    "governor",
-    "ansh_gov_lead",
-    "operator",
-    "bcaes-editor",
-    "ingest:operator",
-    "engineer",
-}
-
-
 def _validate_caller_policy(caller: "SarathiCallerPolicy") -> None:
-    caller_roles = {r.strip().lower() for r in (caller.roles or []) if isinstance(r, str) and r.strip()}
-    disallowed = caller_roles & _FORBIDDEN_SERVICE_ROLES
+    disallowed = find_privileged_roles(caller.roles, include_rs256_extras=True)
     if disallowed:
         raise SarathiAuthorizationError(
             f"Sarathi caller '{caller.evaluator_id}' holds disallowed privileged role(s): {sorted(disallowed)}."

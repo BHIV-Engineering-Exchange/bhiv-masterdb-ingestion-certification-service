@@ -824,9 +824,8 @@ class AuthService:
                 raise AuthTokenError("Token contains no valid roles.")
 
             if self.is_production:
-                from auth.models import ADMIN_ROLES, OPERATOR_ROLES
-                privileged_rs256_roles = ADMIN_ROLES | OPERATOR_ROLES | {"masterdb_admin", "governor", "ansh_gov_lead"}
-                found_priv = {r.strip().lower() for r in valid_roles} & privileged_rs256_roles
+                from auth.models import find_privileged_roles
+                found_priv = find_privileged_roles(valid_roles, include_rs256_extras=True)
                 if found_priv:
                     raise AuthTokenError(
                         f"Legacy RS256 tokens cannot carry privileged roles in production: {sorted(found_priv)}"
