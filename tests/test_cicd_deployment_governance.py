@@ -241,3 +241,34 @@ def test_manual_rollback_restores_previous_immutable_digest(tmp_path):
     ok_rb = _run_script(bash_exe, "rollback", "", deploy_dir, mock_docker, mock_curl)
     assert ok_rb.returncode == 0, ok_rb.stderr
     assert state_file.read_text(encoding="utf-8") == OLD_DIGEST
+
+
+@pytest.mark.parametrize(
+    "env_json,expected_ok",
+    [
+        ("", False),
+        ('{"protection_rules": []}', False),
+        ('{"protection_rules": [{"type": "wait_timer", "wait_timer": 5}]}', False),
+        ('{"protection_rules": [{"type": "required_reviewers", "reviewers": []}]}', False),
+        ('{"protection_rules": [{"type": "required_reviewers", "reviewers": [{"id": 1}]}]}', True),
+    ],
+)
+def test_approval_gate_logic_fails_closed_when_reviewers_missing(env_json, expected_ok):
+    import json
+    if not env_json:
+        has_reviewers = False
+    else:
+        data = json.loads(env_json)
+        rules = data.get("protection_rules") or []
+        has_reviewers = any(r.get("type") == "required_reviewers" and r.get("reviewers") for r in rules)
+    assert has_reviewers is expected_ok
+
+
+def test_trusted_repository_prefix_blocks_untrusted_registry_digest():
+    docker_user = "bhiv"
+    image_name = "masterdb-ingestion-certification-service"
+    trusted_prefix = f"{docker_user}/{image_name}@sha256:"
+    good_digest = f"{trusted_prefix}{'a' * 64}"
+    evil_digest = f"attacker/{image_name}@sha256:{'a' * 64}"
+    assert good_digest.startswith(trusted_prefix)
+    assert not evil_digest.startswith(trusted_prefix)

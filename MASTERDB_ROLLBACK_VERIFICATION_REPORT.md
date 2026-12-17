@@ -26,9 +26,10 @@
 
 ---
 
-## 3. Isolated Staging Simulation Results (`9/9 PASSED`)
+## 3. Verification Status (Simulated vs. Real Container Blocker)
 
-Executed `pytest tests/test_cicd_deployment_governance.py -v --tb=short` using isolated mock `docker` and `curl` binaries (local host Docker Desktop engine `//./pipe/dockerDesktopLinuxEngine` is not running, so live container execution could not be performed on this host):
+Executed `pytest tests/test_cicd_deployment_governance.py -v --tb=short` (`15/15 PASSED` total; `7/7` script simulation tests using isolated mock `docker` and `curl` binaries).
+- **Local Docker Daemon Blocker:** Attempted to start Docker Desktop (`C:\Program Files\Docker\Docker\Docker Desktop.exe`), but the Linux engine (`//./pipe/dockerDesktopLinuxEngine`) failed to initialize within 90s on this host. Live container rollback remains an external VM/Docker-host verification item.
 - **Invalid/Mutable Image Rejection (4 cases: empty, `:latest`, `:abc1234`, `@sha256:nothex`):** **4/4 PASSED** (exited non-zero with `ERROR:`, previous running image untouched).
 - **`test_deploy_script_captures_previous_digest_and_succeeds`:** **PASSED** (captured `OLD_DIGEST` into `history/previous_image.ref`, backed up `env_*.bak` and `compose_*.yml`, deployed `NEW_DIGEST`).
 - **`test_deploy_script_rolls_back_to_exact_previous_digest_on_health_failure`:** **PASSED** (simulated `/health`/`/ready` failure on `NEW_DIGEST`; automatically restored `OLD_DIGEST` and `docker-compose.yml` and exited non-zero).

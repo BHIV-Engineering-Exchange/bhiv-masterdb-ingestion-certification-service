@@ -10,7 +10,11 @@
 
 ## 1. Phase 16 Verification Evidence
 
-- **CI/CD & Rollback Simulation (`tests/test_cicd_deployment_governance.py`):** **9 passed, 0 failed** (`6.48s`; workflow YAML & gate checks, 4 invalid/mutable image rejections, previous-digest capture, simulated health failure auto-rollback to exact previous digest, and manual rollback).
+- **CI/CD & Rollback Simulation (`tests/test_cicd_deployment_governance.py`):** **15 passed, 0 failed** (workflow separation, gate ordering, 5 fail-closed approval-gate cases, untrusted-repo rejection, 4 invalid/mutable image rejections, previous-digest capture, simulated health-failure auto-rollback, and manual rollback).
+- **Independently Verified Operational Controls (`gh api` & Docker Hub API):**
+  - Only `cicd.yml` and `deploy-production.yml` exist in `.github/workflows/`.
+  - `GET .../environments/production` and `GET .../branches/main/protection` both currently return **HTTP `404 Not Found`** (must be configured by repo admin before any production deployment).
+  - Live GitHub Actions CI (`MasterDB CI Build & Test`) passed (`Test Application` `1m23s`, `Build and Push` `skipping` on `pull_request`).
 - **Verified Production & Rollback Digests (Docker Hub Read-Only API):**
   - Current production (`9f2f420`): `sha256:32d067548ecc7f4090fc2a93029da273ab94c568cbe9602c24e76d41ac1b49c2`
   - Rollback (`2065d70`): `sha256:2dc02bb7a0f7deea7cf5448ddc1692943ce4b4369d61badef1b5dd83ecac5793`

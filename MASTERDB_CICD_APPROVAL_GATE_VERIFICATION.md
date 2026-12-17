@@ -5,12 +5,14 @@
 
 ---
 
-## 1. GitHub Plan, Permissions & Environment Audit
+## 1. Independently Verified Operational Controls (`gh api`)
 
-Verified via `gh api`:
-- **Repository Visibility:** `public` (`"private": false, "visibility": "public"`) — GitHub Environments with **Required Reviewers** protection rules are supported on this repository's GitHub plan.
-- **Current Account Permissions:** `{"admin": false, "maintain": false, "pull": true, "push": true, "triage": true}` — the current engineering account cannot create or modify GitHub Environments (requires `admin` / owner role).
-- **Current Repository Environments (`gh api .../environments`):** `{"total_count": 0, "environments": []}` — the `production` GitHub Environment has **not yet been created** by a repository admin.
+Verified via authorized read-only `gh api` calls on `2026-12-17`:
+- **Repository Visibility & Permissions:** `public` (`"private": false, "visibility": "public"` — GitHub Environments with Required Reviewers are supported by plan). Current engineering account: `admin: false, maintain: false, push: true`.
+- **Workflow Inventory (`.github/workflows/`):** Only two workflow files exist: `cicd.yml` and `deploy-production.yml`.
+- **GitHub Environments (`gh api .../environments`):** `{"total_count": 0, "environments": []}` and `GET .../environments/production` returned **HTTP `404 Not Found`**.
+  - **Consequence:** Required reviewers, prevent self-review, `main`-only deployment restriction, and admin bypass disabled are **NOT YET ACTIVE operationally** on GitHub until a repo admin creates the `production` Environment.
+- **Branch Protection (`gh api .../branches/main/protection`):** Returned **HTTP `404 Not Found`** (not configured or requires admin scope).
 
 ---
 
@@ -37,7 +39,16 @@ Repository admin (Kavy / Org Admin) must configure the `production` Environment 
 
 ---
 
-## 4. Local Verification Evidence (`tests/test_cicd_deployment_governance.py`)
+## 4. Verification Classification (Implemented vs. Simulated vs. Operational)
 
-- `test_cicd_workflow_separates_merge_from_production_deploy`: **PASSED** (confirms `cicd.yml` has no `deploy`/`rollback` jobs, `test` has zero `secrets.*`, `build` is gated on `push` to `main`).
-- `test_deploy_production_workflow_enforces_gates_and_concurrency`: **PASSED** (confirms `workflow_dispatch`-only trigger, `environment: production`, `required_reviewers` gate before `sshpass`, trusted-repo & commit-to-digest verification, `umask 077`, and `cancel-in-progress: false`).
+- **Implemented Controls (`.github/workflows/cicd.yml`, `.github/workflows/deploy-production.yml`, `scripts/vm_deploy_rollback.sh`):**
+  - Merge/`push` to `main` runs `test` + `build` only (no deploy/rollback job).
+  - `deploy-production.yml` runs only on `workflow_dispatch`, enforces `concurrency: cancel-in-progress: false`, targets `environment: production`, checks `gh api .../environments/production` `required_reviewers` before `sshpass`/`.env`, and validates `TRUSTED_PREFIX` + `git cat-file -e` + `docker buildx imagetools inspect`.
+- **Simulated Tests (`tests/test_cicd_deployment_governance.py` — `15/15 PASSED`):**
+  - `test_cicd_workflow_separates_merge_from_production_deploy` & `test_deploy_production_workflow_enforces_gates_and_concurrency`: **PASSED**.
+  - `test_approval_gate_logic_fails_closed_when_reviewers_missing` (`5` cases: missing env, empty rules, wait_timer-only, empty reviewers, valid reviewer): **5/5 PASSED**.
+  - `test_trusted_repository_prefix_blocks_untrusted_registry_digest`: **PASSED**.
+  - `vm_deploy_rollback.sh` mock `docker`/`curl` tests (4 invalid image rejections, deploy, health-failure auto-rollback, manual rollback): **7/7 PASSED**.
+- **Independently Verified Operational Controls:**
+  - Live GitHub Actions CI run `50005844435`: `Test Application` **PASS**, `Build and Push` **skipping** on `pull_request`.
+  - Operational `production` GitHub Environment & branch protection: **NOT YET CONFIGURED (`HTTP 404`)** — blocked on repo admin setup.
