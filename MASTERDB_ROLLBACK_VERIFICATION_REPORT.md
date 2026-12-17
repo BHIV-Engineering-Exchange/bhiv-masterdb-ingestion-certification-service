@@ -17,9 +17,18 @@
 
 ---
 
-## 2. Isolated Staging Simulation Results (`9/9 PASSED`)
+## 2. Verified Production & Rollback Image Digests (Docker Hub Read-Only API)
 
-Executed `pytest tests/test_cicd_deployment_governance.py -v --tb=short` using isolated mock `docker` and `curl` binaries:
+| Role | Tag | Verified `linux/amd64` Immutable Digest | Last Pushed (UTC) |
+|---|---|---|---|
+| Current Production Image | `bhiv/masterdb-ingestion-certification-service:9f2f420` | `bhiv/masterdb-ingestion-certification-service@sha256:32d067548ecc7f4090fc2a93029da273ab94c568cbe9602c24e76d41ac1b49c2` | `2026-12-17T04:10:35Z` |
+| Rollback Image | `bhiv/masterdb-ingestion-certification-service:2065d70` | `bhiv/masterdb-ingestion-certification-service@sha256:2dc02bb7a0f7deea7cf5448ddc1692943ce4b4369d61badef1b5dd83ecac5793` | `2026-12-14T05:35:57Z` |
+
+---
+
+## 3. Isolated Staging Simulation Results (`9/9 PASSED`)
+
+Executed `pytest tests/test_cicd_deployment_governance.py -v --tb=short` using isolated mock `docker` and `curl` binaries (local host Docker Desktop engine `//./pipe/dockerDesktopLinuxEngine` is not running, so live container execution could not be performed on this host):
 - **Invalid/Mutable Image Rejection (4 cases: empty, `:latest`, `:abc1234`, `@sha256:nothex`):** **4/4 PASSED** (exited non-zero with `ERROR:`, previous running image untouched).
 - **`test_deploy_script_captures_previous_digest_and_succeeds`:** **PASSED** (captured `OLD_DIGEST` into `history/previous_image.ref`, backed up `env_*.bak` and `compose_*.yml`, deployed `NEW_DIGEST`).
 - **`test_deploy_script_rolls_back_to_exact_previous_digest_on_health_failure`:** **PASSED** (simulated `/health`/`/ready` failure on `NEW_DIGEST`; automatically restored `OLD_DIGEST` and `docker-compose.yml` and exited non-zero).
@@ -27,7 +36,7 @@ Executed `pytest tests/test_cicd_deployment_governance.py -v --tb=short` using i
 
 ---
 
-## 3. Database Migration Compatibility & When Automatic Rollback Is Unsafe
+## 4. Database Migration Compatibility & When Automatic Rollback Is Unsafe
 
 - **PostgreSQL Persistence:** `masterdb-postgres` (`postgres:16-alpine`) and volume `masterdb_postgres_data` are never stopped or removed during API deploy or rollback.
 - **Safe Rollback Cases:** Application-only code changes (PR #24 `ArtifactStore`, PR #25 auth hardening) and additive/nullable schema changes are safe for automatic container rollback.

@@ -1,6 +1,7 @@
 """Dataset Retrieval Service — Plug-and-Play Data Access (Phase 4)."""
 import logging
 import os
+import re
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -11,6 +12,14 @@ from services.retrieval_readiness_service import RetrievalReadinessService
 from services.mdu_contract_adapter import MDUContractAdapter
 
 logger = logging.getLogger("masterdb")
+
+
+def _version_sort_key(version: Optional[str]) -> Tuple[int, ...]:
+    """Convert a version string (e.g. '2.0.0') into a deterministic numeric tuple for tie-breaking."""
+    if not version:
+        return (0,)
+    parts = [int(p) for p in re.findall(r"\d+", str(version))]
+    return tuple(parts) if parts else (0,)
 
 
 class DatasetAccessDeniedError(PermissionError):
@@ -184,7 +193,14 @@ class DatasetRetrievalService:
                 is_retrievable = 1 if ev.status != RetrievalStatus.NOT_RETRIEVABLE else 0
                 is_certified = 1 if pkg.status in (PackageStatus.CERTIFIED, PackageStatus.RETRIEVAL_READY) else 0
                 is_not_deprecated = 1 if pkg.status != PackageStatus.DEPRECATED else 0
-                return (is_retrievable, is_certified, is_not_deprecated, pkg.created_at, pkg.package_id)
+                return (
+                    is_retrievable,
+                    is_certified,
+                    is_not_deprecated,
+                    pkg.created_at,
+                    _version_sort_key(pkg.dataset_version),
+                    pkg.package_id,
+                )
 
             assessed_candidates.sort(key=candidate_sort_key, reverse=True)
             return assessed_candidates[0]
@@ -208,13 +224,13 @@ class DatasetRetrievalService:
             return eligible[0]
 
         # Fallback when no certified candidate is eligible:
-        # Select newest non-deprecated candidate by (created_at DESC, package_id DESC).
+        # Select newest non-deprecated candidate by (created_at DESC, version DESC, package_id DESC).
         # If all are deprecated, select newest overall.
         non_deprecated = [p for p in all_matching if p.status != PackageStatus.DEPRECATED]
         fallback_pool = non_deprecated if non_deprecated else all_matching
         fallback_sorted = sorted(
             fallback_pool,
-            key=lambda p: (p.created_at, p.package_id),
+            key=lambda p: (p.created_at, _version_sort_key(p.dataset_version), p.package_id),
             reverse=True,
         )
         selected = fallback_sorted[0]

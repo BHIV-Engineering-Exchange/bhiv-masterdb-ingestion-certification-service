@@ -10,8 +10,12 @@
 
 ## 1. Phase 16 Verification Evidence
 
-- **CI/CD & Rollback Simulation (`tests/test_cicd_deployment_governance.py`):** **9 passed, 0 failed** (workflow YAML & gate checks, 4 invalid/mutable image rejections, previous-digest capture, simulated health failure auto-rollback to exact previous digest, and manual rollback).
-- **RS256 Retirement Policy:** RS256 remains enabled for non-privileged consumers; retirement requires M1–M7 completion (consumer migration, written sign-offs, zero production RS256 traffic evidence, and Kavy's explicit approval) with no arbitrary date.
+- **CI/CD & Rollback Simulation (`tests/test_cicd_deployment_governance.py`):** **9 passed, 0 failed** (`6.48s`; workflow YAML & gate checks, 4 invalid/mutable image rejections, previous-digest capture, simulated health failure auto-rollback to exact previous digest, and manual rollback).
+- **Verified Production & Rollback Digests (Docker Hub Read-Only API):**
+  - Current production (`9f2f420`): `sha256:32d067548ecc7f4090fc2a93029da273ab94c568cbe9602c24e76d41ac1b49c2`
+  - Rollback (`2065d70`): `sha256:2dc02bb7a0f7deea7cf5448ddc1692943ce4b4369d61badef1b5dd83ecac5793`
+- **Timestamp-Tie Fix (`services/dataset_retrieval_service.py`):** Added deterministic `_version_sort_key(dataset_version)` tie-breaking so `created_at` millisecond ties no longer fall back to random `package_id` hexes.
+- **RS256 & Policy Governance:** RS256 backward compatibility remains preserved; all 8 unconfirmed policies remain `confirmed: False` (fail-closed); retirement requires M1–M7 completion and Kavy's explicit approval.
 
 ---
 
