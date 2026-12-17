@@ -10,9 +10,9 @@
 
 | PR | Branch | Head SHA | Mergeability | Review Decision |
 |---|---|---|---|---|
-| **#26** | `fix/cicd-deployment-governance` | `67abcd17f4556413a5217a7738b23fa0fbc3a974` | `MERGEABLE` / `CLEAN` | `""` (Awaiting review) |
-| **#24** | `fix/artifactstore-path-traversal` | `d6e431f455ae99c4079f0e4fc803b59173cc2855` | `MERGEABLE` / `CLEAN` | `""` (Awaiting review) |
-| **#25** | `feat/vajra-sarathi-eddsa-auth` | `877344cbc82a6da08e817c6ea32b6063a9c65a5f` | `MERGEABLE` / `CLEAN` | `""` (Awaiting review) |
+| **#26** | `fix/cicd-deployment-governance` | `18ae12a01d0f1bd10fec0a6d04d06a6cef622135` | `MERGEABLE` / `CLEAN` | `""` (Awaiting review; CI `50013468337` `PASS`) |
+| **#24** | `fix/artifactstore-path-traversal` | `d6e431f455ae99c4079f0e4fc803b59173cc2855` | `MERGEABLE` / `CLEAN` | `""` (Awaiting review; `statusCheckRollup: []`) |
+| **#25** | `feat/vajra-sarathi-eddsa-auth` | `2a23b6d6348ac8ce0bfc3b86226ecad8aa811ed9` | `UNKNOWN` (rebase planned after #24) | `""` (Awaiting review; `statusCheckRollup: []`) |
 
 ---
 
@@ -26,7 +26,7 @@
 | **4–5** | **Start Docker Desktop & real isolated container deploy/rollback tests** | **External / Host Privilege Blocker:** `Start-Service com.docker.service` failed with `Cannot open com.docker.service service on computer '.'` (`com.docker.service` remains `Stopped`; `//./pipe/dockerDesktopLinuxEngine` unavailable without elevated Admin session). Script deploy, `history/previous_image.ref` capture, `umask 077`/`chmod 600` `.env` backup, `/health`+`/ready` validation, health-failure auto-rollback, and manual rollback remain **verified via isolated mock `docker`/`curl` simulation** (`7/7` script cases **PASSED**). |
 | **6** | **Immutable image digests & migration rollback safety** | **Independently Verified (Docker Hub Read-Only API):** `9f2f420` -> `sha256:32d067548ecc7f4090fc2a93029da273ab94c568cbe9602c24e76d41ac1b49c2`; `2065d70` -> `sha256:2dc02bb7a0f7deea7cf5448ddc1692943ce4b4369d61badef1b5dd83ecac5793`. Migration safety documented in `MASTERDB_ROLLBACK_VERIFICATION_REPORT.md` (`postgres` untouched on API rollback; destructive schema migrations require `pg_dump` restore). |
 | **7** | **Normal PR merges & pushes to `main` cannot auto-deploy** | **Independently Verified + Implemented:** Only `cicd.yml` and `deploy-production.yml` exist in `.github/workflows/`. `cicd.yml` has zero deploy/rollback jobs and zero `secrets.*` on `test` (`pull_request`). Merging PR #26 first updates `cicd.yml` on the resulting `main` commit, disabling legacy `push` auto-deploy. |
-| **8** | **Production configuration verification (Alay)** | **External Blocker:** No authorized read-only VM access or sanitized `.env` / NTP evidence from Alay is present in the workspace. Checklist provided in `MASTERDB_PRODUCTION_CONFIGURATION_CHECKLIST.md`. |
+| **8** | **Production configuration & NTP verification** | **Stakeholder Confirmed (Alay) vs. Unverified Locally:** Alay confirmed production/rollback image availability (`9f2f420` & `2065d70`), NTP synchronization, and active NTP service on the VM. Digests were **independently verified** via Docker Hub read-only API; raw VM `timedatectl`/`chronyc` and production `.env` were not directly inspected from this workspace. |
 | **9** | **Complete regression & GitHub CI** | **Independently Verified + Local:** Complete local regression (`pytest --tb=short -q`): **1,163 passed, 1 skipped, 0 failed** (`288.91s`; includes monotonic microsecond `created_at` fix in `services/package_registry_service.py` eliminating Windows clock-tick ties). GitHub Actions `MasterDB CI Build & Test` will be re-verified on the pushed commit. |
 
 ---
@@ -39,8 +39,13 @@
 
 ---
 
-## 4. Remaining External Blockers by Owner
+## 4. Consolidated Pending-Approval Checklist & Responsible Owners
 
-1. **Kavy (Repo Admin):** Create `production` GitHub Environment (Required Reviewers, Prevent self-review, `main`-only branch restriction, admin bypass disabled), configure `main` branch protection, and authorize merge order (**PR #26 -> PR #24 -> rebase/re-verify PR #25 -> PR #25**).
-2. **Alay (DevOps):** Provide sanitized production `.env` and VM NTP evidence (`timedatectl` / `chronyc`), and execute the first live Docker container rollback smoke check on a Docker-enabled staging/VM host.
-3. **Hemanth (Sarathi):** Confirm audit correlation logs for the `18/18` staging E2E verification run (`SARATHI_AUDIT_CORRELATION_REPORT.md` on PR #25).
+| Item | Responsible Owner | Current Status | Notes |
+|---|---|---|---|
+| Create `production` GitHub Environment (`Required reviewers`, `Prevent self-review`, `main`-only, admin bypass disabled) | **Kavy (Repo Admin)** | **Pending** (`HTTP 404` / `0` envs) | Acknowledged; requires admin-level GitHub Settings action |
+| Configure `main` branch protection | **Kavy (Repo Admin)** | **Pending** (`HTTP 404`) | Prevents direct unreviewed pushes/bypasses |
+| Approve & execute sequential merge (`#26 -> #24 -> rebase/revalidate #25 -> #25`) | **Kavy** | **Pending** | Merge #26 first to disable legacy `push` auto-deploy |
+| Live container deploy/rollback smoke check on Docker-enabled VM + sanitized `.env` check | **Alay (DevOps)** | **Pending** | Image availability & active NTP confirmed by Alay; local `com.docker.service` stopped |
+| Sarathi audit correlation sign-off on PR #25 (`SARATHI_AUDIT_CORRELATION_REPORT.md`) | **Hemanth (Sarathi)** | **Pending** | `18/18` passing + `10`-call earlier run documented |
+| External M2 RS256 consumer audits (TANTRA Core, TANTRA Execution, external Python helper) & `bhiv-cmo-agent` token-reuse migration | **Consumer Owners / Kavy** | **Pending** | Required before Stage 2 RS256 retirement (`M7`) |
