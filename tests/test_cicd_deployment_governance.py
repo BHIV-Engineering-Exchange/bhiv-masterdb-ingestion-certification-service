@@ -162,6 +162,8 @@ exit 0
 """,
         encoding="utf-8",
     )
+    mock_docker.chmod(0o755)
+    mock_curl.chmod(0o755)
     return deploy_dir, state_file, log_file, mock_docker, mock_curl
 
 
