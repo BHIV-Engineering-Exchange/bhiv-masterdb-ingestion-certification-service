@@ -15,7 +15,7 @@
 | `AUTH_SARATHI_ISSUER` | `https://sarathi.bhiv.internal/authority` | Verified in live Sarathi staging E2E |
 | `AUTH_SARATHI_AUDIENCE` | `masterdb` | Verified in live Sarathi staging E2E |
 | `AUTH_SARATHI_PINNED_KEYS` / `_PATH` | Official Sarathi Ed25519 `kid -> base64url(x)` map | Required when `EdDSA` is enabled in `JWT_ALGORITHM` |
-| `AUTH_SARATHI_CALLERS_JSON` / `_PATH` | **Production callers ONLY** (do **NOT** include staging test caller `bhiv.masterdb.e2e_client.test.v1`) | Staging test caller remains excluded from production |
+| `AUTH_SARATHI_CALLERS_JSON` / `_PATH` | **Production callers ONLY** (do **NOT** include staging test caller `bhiv.masterdb.e2e_client.test.v1`). **Every caller entry MUST explicitly specify BOTH `allowed_policies` and `allowed_operations`** (omitting `allowed_operations` fails closed with `403 DENY:SARATHI_POLICY_DENIED`). | Staging test caller remains excluded from production; both fields required per caller |
 | `MASTERDB_DATABASE_URL` | Shared PostgreSQL (`postgresql://...`), **no SQLite/in-memory fallback** | Enforced by `resolve_vajra_database_url()` & replay store |
 | `POLICY_OPERATION_MAP` | Only `masterdb.read@v1` is `confirmed: True`; all other 8 policies `confirmed: False` | Verified fail-closed in `auth/sarathi_registry.py` |
 | Host NTP Synchronization | `chrony` / `systemd-timesyncd` active (`<1s` skew against Sarathi UTC) | **Action for Alay:** Provide production VM `timedatectl` / `chronyc tracking` evidence before cutover |

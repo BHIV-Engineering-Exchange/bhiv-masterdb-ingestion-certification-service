@@ -14,6 +14,9 @@
 - **Post-Merge Revalidation on Synchronized PR #25:**
   - **Focused Security, Replay, VAJRA, RS256, ArtifactStore & Governance Suites (`6` test files):** **121 passed, 0 failed** (`52.20s`).
   - **Complete Local Regression Suite (`pytest --tb=short -q`, no exclusions):** **1,224 passed, 1 skipped, 0 failed** (`416.49s` / `0:06:56`; 1 skip is `tests/test_production_verify_auth.py` when `.env.dev` is absent).
+- **Hemanth Final Sign-Off (PR #25 @ `24d3ee5`):** Recorded in `SARATHI_AUDIT_CORRELATION_REPORT.md` (Sarathi security & audit sign-off complete; PR #25 authentication code unchanged).
+- **Package Registry Hotfix (`fix/package-registry-created-at` @ `9ffd27d`, from `origin/main` @ `6c672cc`):** Removed accidental `created_at` overwrite in `promote()` (`services/package_registry_service.py`), preserving original `created_at` across `promote()` / `deprecate()` while keeping monotonic `created_at` in `register()`, with new regression tests (`tests/test_package_registry_regression.py`). Verified: **69 passed, 0 failed** focused (`18.73s`), **1,203 passed, 1 skipped, 0 failed** full regression (`400.31s`). Awaiting approval before opening/merging hotfix PR.
+- **TANTRA HTTPS Staging Plan:** Documented in `TANTRA_HTTPS_STAGING_ENVIRONMENT_PLAN.md` (separate caller credentials, PostgreSQL, NTP, both `allowed_policies` + `allowed_operations` required).
 - **Fail-Closed Policy Matrix:** All 8 unconfirmed policies in `auth/sarathi_registry.py` (`POLICY_OPERATION_MAP`) remain `confirmed: False`.
 - **RS256 Compatibility:** Preserved for non-privileged `ecosystem-reader` consumers until Milestone M1–M7 completion and explicit Kavy sign-off (`MASTERDB_RS256_DEPRECATION_PLAN.md`).
 - **Test Caller Scope:** `bhiv.masterdb.e2e_client.test.v1` remains suspended / staging-only.
@@ -22,7 +25,6 @@
 
 ## 2. Remaining External Blockers Before Production Deployment
 
-1. **Kavy (Repo Admin):** Create GitHub `production` Environment (Required Reviewers, Prevent self-review, `main`-only, admin bypass disabled), configure `main` branch protection, and authorize merge of **PR #25**.
-2. **Alay (DevOps):** Provide production VM NTP evidence (`timedatectl` / `chronyc`), verify `.env` against `MASTERDB_PRODUCTION_CONFIGURATION_CHECKLIST.md`, and run the live Docker container rollback smoke check on staging/VM.
-3. **Consumer Owners (Milestone M2):** Complete external repo audits for TANTRA Core, TANTRA Execution, and external Python helper; migrate `bhiv-cmo-agent` off cached/static RS256 tokens.
-4. **Hemanth (Sarathi):** Confirm audit correlation sign-off on PR #25.
+1. **Kavy (Repo Admin):** Create GitHub `production` Environment (Required Reviewers, Prevent self-review, `main`-only, admin bypass disabled), configure `main` branch protection, authorize merge of **PR #25**, and approve opening/merging the `fix/package-registry-created-at` hotfix PR.
+2. **Alay (DevOps):** Provide production VM NTP evidence (`timedatectl` / `chronyc`), verify `.env` against `MASTERDB_PRODUCTION_CONFIGURATION_CHECKLIST.md` (including both `allowed_policies` and `allowed_operations` for every caller), and run the live Docker container rollback smoke check on staging/VM.
+3. **Ranjit / Consumer Owners (Milestone M2):** Confirm production versions of TANTRA Core, TANTRA Execution, and Python MasterDB Helper; migrate `bhiv-cmo-agent` off cached/static RS256 tokens and audit `POST /pravah/*` dependencies.
