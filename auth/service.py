@@ -73,9 +73,12 @@ def log_security_decision(
     policy_reference: str,
     actor_reference: Optional[str] = None,
     correlation_id: Optional[str] = None,
+    trace_id: Optional[str] = None,
+    execution_id: Optional[str] = None,
+    jti: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Structured security decision logger following MASTERDB audit conventions."""
-    cid = correlation_id or uuid.uuid4().hex
+    cid = correlation_id or trace_id or uuid.uuid4().hex
     record = {
         "timestamp": datetime.now(timezone.utc).isoformat(),
         "correlation_id": cid,
@@ -85,6 +88,12 @@ def log_security_decision(
         "policy_reference": policy_reference,
         "actor_reference": actor_reference or "anonymous",
     }
+    if trace_id:
+        record["trace_id"] = trace_id
+    if execution_id:
+        record["execution_id"] = execution_id
+    if jti:
+        record["jti"] = jti
     msg = json.dumps(record, sort_keys=True)
     if outcome == "DENY":
         logger.warning("SECURITY_DECISION: %s", msg)
@@ -184,10 +193,14 @@ class AuthService:
         except ValueError as exc:
             raise RuntimeError(f"Authoritative Sarathi Ed25519 pinned keys are invalid: {exc}") from exc
 
-        sarathi_flag = (os.environ.get("AUTH_SARATHI_ENABLED") or "").strip().lower() in ("1", "true", "yes")
-        self._sarathi_enabled = bool(
-            "EDDSA" in configured_algs or sarathi_flag or self._sarathi_pinned_keys
-        )
+        sarathi_raw_flag = (os.environ.get("AUTH_SARATHI_ENABLED") or "").strip().lower()
+        sarathi_flag = sarathi_raw_flag in ("1", "true", "yes")
+        if sarathi_raw_flag in ("0", "false", "no"):
+            self._sarathi_enabled = "EDDSA" in configured_algs
+        else:
+            self._sarathi_enabled = bool(
+                "EDDSA" in configured_algs or sarathi_flag or sarathi_pinned_keys
+            )
 
         self._sarathi_registry = sarathi_registry if sarathi_registry is not None else SarathiCallerRegistry.from_env()
         self._sarathi_replay_store = sarathi_replay_store
@@ -620,9 +633,6 @@ class AuthService:
         except SarathiAuthorizationError as exc:
             raise AuthTokenError(str(exc)) from exc
 
-        effective_is_write = bool(
-            is_write or POLICY_OPERATION_MAP.get(str(policy_ref).strip(), {}).get("is_write", False)
-        )
         if consume_replay:
             try:
                 self._get_replay_store().consume_token(
@@ -630,7 +640,7 @@ class AuthService:
                     decision_sub=sub,
                     evaluator_id=caller.evaluator_id,
                     expires_at=exp + _SARATHI_LEEWAY_SECONDS,
-                    is_write=effective_is_write,
+                    is_write=bool(is_write),
                     now=check_now,
                 )
             except SarathiReplayError as exc:
@@ -638,14 +648,17 @@ class AuthService:
             except SarathiReplayStorageError as exc:
                 raise AuthTokenError(f"DENY:REPLAY_STORAGE_UNAVAILABLE: {exc}") from exc
 
-        log_security_decision(
-            logger=logger,
-            outcome="ALLOW",
-            reason_code="ALLOW:VERIFIED_SARATHI_IDENTITY",
-            policy_reference=str(policy_ref),
-            actor_reference=caller.evaluator_id,
-            correlation_id=trace_id,
-        )
+            log_security_decision(
+                logger=logger,
+                outcome="ALLOW",
+                reason_code="ALLOW:VERIFIED_SARATHI_IDENTITY",
+                policy_reference=str(policy_ref),
+                actor_reference=caller.evaluator_id,
+                correlation_id=trace_id,
+                trace_id=trace_id,
+                execution_id=execution_id,
+                jti=jti.strip(),
+            )
         return AuthIdentity(
             actor=caller.evaluator_id,
             roles=list(caller.roles),
@@ -685,7 +698,12 @@ class AuthService:
         active_algs = _parse_configured_algorithms(env_alg) if env_alg else self._configured_algs
 
         if alg == "EdDSA":
-            if "EDDSA" not in active_algs and not self._sarathi_enabled:
+            sarathi_raw_now = (os.environ.get("AUTH_SARATHI_ENABLED") or "").strip().lower()
+            if sarathi_raw_now in ("0", "false", "no") and "EDDSA" not in active_algs:
+                raise AuthTokenError("EdDSA algorithm is disabled by JWT_ALGORITHM configuration.")
+            if env_alg and "EDDSA" not in active_algs and sarathi_raw_now not in ("1", "true", "yes") and not self._sarathi_enabled:
+                raise AuthTokenError("EdDSA algorithm is disabled by JWT_ALGORITHM configuration.")
+            if not env_alg and not self._sarathi_enabled:
                 raise AuthTokenError("EdDSA algorithm is disabled by JWT_ALGORITHM configuration.")
             return self._decode_sarathi_eddsa_token(
                 token=token,
@@ -703,13 +721,16 @@ class AuthService:
             public_key = self._public_key_pem or os.environ.get("AUTH_JWT_PUBLIC_KEY")
             if not public_key:
                 raise AuthTokenError("Asymmetric RS256 token received but AUTH_JWT_PUBLIC_KEY is not configured.")
+            decode_opts: Dict[str, Any] = {"verify_aud": False, "verify_nbf": True}
+            if self.is_production:
+                decode_opts["require"] = ["exp", "iss", "aud", "sub", "jti"]
             try:
                 rsa_public_key = load_rsa_public_key(public_key)
                 payload = jwt.decode(
                     token,
                     rsa_public_key,
                     algorithms=["RS256"],
-                    options={"verify_aud": False, "verify_nbf": True},
+                    options=decode_opts,
                 )
             except jwt.ExpiredSignatureError as exc:
                 raise AuthTokenError("Token has expired.") from exc
@@ -801,6 +822,33 @@ class AuthService:
             valid_roles = [r for r in (roles or []) if isinstance(r, str) and r.strip()]
             if not valid_roles and not parsed_scopes:
                 raise AuthTokenError("Token contains no valid roles.")
+
+            if self.is_production:
+                from auth.models import ADMIN_ROLES, OPERATOR_ROLES
+                privileged_rs256_roles = ADMIN_ROLES | OPERATOR_ROLES | {"masterdb_admin", "governor", "ansh_gov_lead"}
+                found_priv = {r.strip().lower() for r in valid_roles} & privileged_rs256_roles
+                if found_priv:
+                    raise AuthTokenError(
+                        f"Legacy RS256 tokens cannot carry privileged roles in production: {sorted(found_priv)}"
+                    )
+                if not isinstance(jti, str) or not jti.strip():
+                    raise AuthTokenError("Production RS256 token is missing required jti claim.")
+                if consume_replay:
+                    exp_val = payload.get("exp")
+                    if exp_val is None:
+                        raise AuthTokenError("Production RS256 token is missing required exp claim.")
+                    try:
+                        self._get_replay_store().consume_token(
+                            jti=jti,
+                            decision_sub=sub,
+                            evaluator_id=f"rs256:{iss}",
+                            expires_at=float(exp_val) + _SARATHI_LEEWAY_SECONDS,
+                            is_write=False,
+                        )
+                    except SarathiReplayError as exc:
+                        raise AuthTokenError(f"DENY:REPLAY: {exc}") from exc
+                    except SarathiReplayStorageError as exc:
+                        raise AuthTokenError(f"DENY:REPLAY_STORAGE_UNAVAILABLE: {exc}") from exc
 
             is_tantra = iss in ("tantra-sarathi", "masterdb-test-fixture", "masterdb", "masterdb-production")
             return AuthIdentity(

@@ -22,3 +22,21 @@
 | T7: Duplicate decision replay at Sarathi | `2026-12-16T08:13:35Z` | `897dcd40-831d-4725-bbb6-53bd0177b63a` | `0af017d0-d9f3-4e57-98b4-21ec6c342fb6` | `409` | `N/A` | `N/A` | `409 ERR_TANTRA_REPLAY` | `409 ERR_TANTRA_REPLAY` | **PASS** |
 | T8: Expired token (`>60s`) at MasterDB | `2026-12-16T08:13:35Z` | `d2c6dc39-f7b1-4dd6-85c9-35b16de53046` | `44976f1a-2358-4ee1-9ea1-07b35af5e678` | `200` | `GET /tantra/capabilities (:8000)` | `401` | `401 (expired)` | `401 Sarathi token is expired or not yet valid.` | **PASS** |
 | T9: Restart replay persistence (A pre/post restart) | `2026-12-16T09:06:48Z` | `930bccdf-9392-47aa-aa4f-872f0719f79a` | `004af83b-af7e-45b8-847e-87e9e1fd03b1` | `200` | `GET /production/health (:8000)` | `200` → `401` | `200` then `401` | `200` pre-restart, `401 DENY:REPLAY` post-restart | **PASS** |
+
+---
+
+## Seven Additional Trace IDs Accounted For (2026-12-16 UTC)
+
+Verified from local execution logs (`task-249.log`, `run_live_sarathi_e2e.py`, and Swagger UI CDP runs):
+
+| Sarathi Time (UTC) | `trace_id` | Verified Origin | Reached MasterDB? |
+| --- | --- | --- | --- |
+| `07:45:39` | `1d6b05cb-5d6e-4d54-9470-85ed92953069` | Initial `run_live_sarathi_e2e.py` run before `leeway=5` / clock-skew wait (`ImmatureSignatureError` locally due to 28.6s OS clock lag) | No |
+| `07:46:00` | `9915f15b-bf4f-469c-9bb8-5eeffd2f5d7c` | Second `run_live_sarathi_e2e.py` run with `leeway=5` before clock-skew wait (`ImmatureSignatureError` locally) | No |
+| `08:16:52` | `3d159dad-ee94-4b7f-acf0-f0e6c5b1e052` | Swagger UI CDP run (`task-282` / `task-249.log` at `13:46:51 IST`) — `GET /production/health` `200` + replay `401` (`swagger_p13_health_200.png`, `swagger_p13_replay_401.png`) | Yes (`200` → `401`) |
+| `08:17:22` | `0b3fc677-d1d0-4ef9-9d91-9333f0eeb5f0` | Swagger UI CDP run (`task-282`) second token acquisition before `authorize_bearer` modal timeout | No |
+| `08:18:32` | `46443dde-18e2-4158-b94f-11cdafe1456b` | Swagger UI CDP retry (`task-288`) before `/tantra/capabilities` selector timeout | No |
+| `08:19:27` | `f99b2631-a93c-4f62-990a-5e7bc99a6765` | Swagger UI CDP retry (`task-293`) before `/tantra/capabilities` selector timeout | No |
+| `08:20:42` | `a472bf92-8c5f-4dec-b6c2-ac3aa5f7c8b2` | Swagger UI CDP retry (`task-300`) before `/tantra/capabilities` selector timeout | No |
+
+**Clock Drift Note:** `w32tm /query /status` on the local Windows test host returned `The service has not been started. (0x80070426)`, causing the `28.6s` lag behind Sarathi UTC. Production MasterDB servers must run NTP so local clocks remain within Sarathi's `5s` leeway.

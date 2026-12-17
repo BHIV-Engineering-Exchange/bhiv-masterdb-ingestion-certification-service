@@ -114,7 +114,7 @@ class RS256JWTVerifier:
         ).strip().lower()
         return env_mode in ("production", "prod")
 
-    def verify(self, token: str) -> Dict[str, Any]:
+    def verify(self, token: str, consume_replay: bool = True) -> Dict[str, Any]:
         if not token or not str(token).strip():
             raise JWTVerificationError("Token is invalid or badly signed.")
 
@@ -132,7 +132,7 @@ class RS256JWTVerifier:
                 auth_svc = getattr(main_mod, "auth_service", None) if main_mod is not None else None
                 if auth_svc is None:
                     auth_svc = AuthService()
-                identity = auth_svc.decode_token(token, consume_replay=True)
+                identity = auth_svc.decode_token(token, consume_replay=consume_replay)
             except AuthTokenError as exc:
                 raise JWTVerificationError(str(exc)) from exc
             return {
@@ -143,6 +143,7 @@ class RS256JWTVerifier:
                 "exp": time.time() + 60,
                 "iss": identity.issuer,
                 "_auth_identity": identity,
+                "_auth_svc": auth_svc,
             }
 
         if alg != "RS256":
@@ -156,12 +157,15 @@ class RS256JWTVerifier:
         if "RS256" not in active_algs:
             raise JWTVerificationError("RS256 algorithm is disabled by JWT_ALGORITHM configuration.")
 
+        decode_opts: Dict[str, Any] = {"require": ["exp", "sub", "jti"], "verify_aud": False, "verify_nbf": True}
+        if self.is_production:
+            decode_opts["require"] = ["exp", "iss", "aud", "sub", "jti"]
         try:
             payload = jwt.decode(
                 token,
                 load_rsa_public_key(self._public_key),
                 algorithms=["RS256"],
-                options={"require": ["exp", "sub", "jti"], "verify_aud": False, "verify_nbf": True},
+                options=decode_opts,
             )
         except jwt.ExpiredSignatureError as exc:
             raise JWTVerificationError("Token has expired.") from exc
@@ -176,7 +180,7 @@ class RS256JWTVerifier:
         if not isinstance(sub, str) or not sub.strip():
             raise JWTVerificationError("Token is missing a valid subject (sub).")
 
-        if "iss" in payload:
+        if self.is_production or "iss" in payload:
             iss = payload.get("iss")
             if not isinstance(iss, str) or not iss.strip():
                 raise JWTVerificationError("Untrusted or missing token issuer.")
@@ -195,7 +199,7 @@ class RS256JWTVerifier:
             if iss not in allowed_issuers:
                 raise JWTVerificationError(f"Untrusted token issuer: {iss}")
 
-        if "aud" in payload:
+        if self.is_production or "aud" in payload:
             aud = payload.get("aud")
             if isinstance(aud, str):
                 aud_list = [aud] if aud.strip() else []
@@ -212,6 +216,35 @@ class RS256JWTVerifier:
             }
             if not any(a in allowed_audiences for a in aud_list):
                 raise JWTVerificationError(f"Untrusted or invalid token audience: {aud}")
+
+        if self.is_production:
+            from auth.models import ADMIN_ROLES, OPERATOR_ROLES
+            privileged_roles = ADMIN_ROLES | OPERATOR_ROLES | {"masterdb_admin", "governor", "ansh_gov_lead"}
+            raw_roles = payload.get("roles") or []
+            if isinstance(raw_roles, list):
+                found_priv = {str(r).strip().lower() for r in raw_roles if isinstance(r, str)} & privileged_roles
+                if found_priv:
+                    raise JWTVerificationError(
+                        f"Legacy RS256 tokens cannot carry privileged roles in production: {sorted(found_priv)}"
+                    )
+            if consume_replay:
+                import sys
+                from auth.service import AuthService
+                from auth.sarathi_replay import SarathiReplayError, SarathiReplayStorageError
+                main_mod = sys.modules.get("main")
+                auth_svc = getattr(main_mod, "auth_service", None) if main_mod is not None else None
+                if auth_svc is None:
+                    auth_svc = AuthService()
+                try:
+                    auth_svc._get_replay_store().consume_token(
+                        jti=str(payload.get("jti") or ""),
+                        decision_sub=sub,
+                        evaluator_id=f"rs256:{payload.get('iss') or 'unknown'}",
+                        expires_at=float(payload.get("exp") or 0) + 5.0,
+                        is_write=False,
+                    )
+                except (SarathiReplayError, SarathiReplayStorageError) as exc:
+                    raise JWTVerificationError(f"DENY:REPLAY: {exc}") from exc
 
         return payload
 
@@ -244,8 +277,9 @@ class SecurityMiddleware(BaseHTTPMiddleware):
         token = auth_header.split(" ", 1)[1].strip()
         if not token:
             return _error_response(request, 401, "auth_error", "Missing bearer token.")
+        verifier = getattr(request.app.state, "verifier", None) or self.verifier
         try:
-            payload = self.verifier.verify(token)
+            payload = verifier.verify(token)
         except JWTVerificationError as exc:
             return _error_response(request, 401, "auth_error", str(exc))
 
@@ -262,7 +296,23 @@ class SecurityMiddleware(BaseHTTPMiddleware):
             roles=payload.get("roles", []),
             jti=jti,
         )
-        if payload.get("_auth_identity") is not None:
-            request.state._decoded_identity = payload["_auth_identity"]
+        auth_identity = payload.get("_auth_identity")
+        if auth_identity is not None:
+            request.state._decoded_identity = auth_identity
+            if getattr(auth_identity, "is_service_identity", False):
+                from fastapi import HTTPException
+                from auth.dependencies import _enforce_sarathi_service_policy
+                auth_svc = payload.get("_auth_svc")
+                if auth_svc is None:
+                    import sys
+                    from auth.service import AuthService
+                    main_mod = sys.modules.get("main")
+                    auth_svc = getattr(main_mod, "auth_service", None) if main_mod is not None else None
+                    if auth_svc is None:
+                        auth_svc = AuthService()
+                try:
+                    _enforce_sarathi_service_policy(request, auth_identity, auth_svc)
+                except HTTPException as exc:
+                    return _error_response(request, exc.status_code, "policy_error", str(exc.detail))
 
         return await call_next(request)

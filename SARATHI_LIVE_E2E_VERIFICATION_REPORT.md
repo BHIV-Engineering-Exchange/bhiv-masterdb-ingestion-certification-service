@@ -18,7 +18,7 @@
   - **Instance A:** `http://127.0.0.1:8000` (`ENVIRONMENT=production`, `JWT_ALGORITHM=RS256,EdDSA`, `AUTH_SARATHI_ENABLED=true`, official pinned key `34c9360e...`, caller `bhiv.masterdb.e2e_client.test.v1` with `masterdb.read@v1` only).
   - **Instance B:** `http://127.0.0.1:8001` (identical configuration and shared PostgreSQL database).
   - **Startup Probes:** `/health`, `/ready` (`vajra_db: "ok"`), `/openapi.json`, and `/docs` returned `200` on both instances.
-  - **Clock Skew Note:** Local Windows clock lagged Sarathi UTC by `28.6s`; the test runner waited until `iat` entered MasterDB's `5s` leeway before submitting tokens so MasterDB's `leeway=5` check remained unweakened.
+  - **Clock Skew Note:** Local Windows clock lagged Sarathi UTC by `28.6s` (`w32tm /query /status` confirmed Windows Time service was stopped, `0x80070426`); the test runner waited until `iat` entered MasterDB's `5s` leeway before submitting tokens so MasterDB's `leeway=5` check remained unweakened. Production instances must run NTP.
 
 ---
 

@@ -384,15 +384,42 @@ def get_vajra_transaction(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
 
 
+def _require_admin_or_sarathi_service(identity: AuthIdentity = Depends(get_identity)) -> AuthIdentity:
+    """Allow verified admin/operator identities or explicitly policy-authorized Sarathi service callers."""
+    if _is_admin_or_operator(identity) or identity.is_service_identity:
+        return identity
+    raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="DENY:INSUFFICIENT_ROLE")
+
+
 @router.post("/vajra/permissions", status_code=status.HTTP_201_CREATED)
 def upsert_vajra_permission(
     body: PermissionOptOutRequest,
     request: Request,
-    identity: AuthIdentity = Depends(require_admin_operator),
+    identity: AuthIdentity = Depends(_require_admin_or_sarathi_service),
 ) -> Dict[str, Any]:
     svc = _get_vajra_service(request)
+    effective_body = body
+    if identity.is_service_identity:
+        from services.vajra.security import pseudonymize_subject
+        pravesh_user = _resolve_verified_pravesh_username(request, svc)
+        if not pravesh_user:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="DENY:USER_IDENTITY_REQUIRED: Verified X-Pravesh-Token is required for service permission writes.",
+            )
+        if body.subject not in {pravesh_user, pseudonymize_subject(pravesh_user)}:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="DENY:SUBJECT_IDENTITY_MISMATCH: Subject does not match verified Pravesh identity.",
+            )
+        if body.requester and body.requester != identity.actor:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="DENY:REQUESTER_SPOOFING",
+            )
+        effective_body = body.model_copy(update={"requester": identity.actor})
     try:
-        return svc.upsert_permission(body)
+        return svc.upsert_permission(effective_body)
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
 
@@ -404,20 +431,40 @@ def list_vajra_permissions(
     requester: Optional[str] = Query(default=None),
     state: Optional[str] = Query(default=None),
     limit: int = Query(default=50, ge=1, le=200),
-    identity: AuthIdentity = Depends(require_admin_operator),
+    identity: AuthIdentity = Depends(_require_admin_or_sarathi_service),
 ) -> Dict[str, Any]:
     svc = _get_vajra_service(request)
-    return {"permissions": svc.list_permissions(subject=subject, requester=requester, state=state, limit=limit)}
+    effective_requester = requester
+    if identity.is_service_identity:
+        if not subject or not subject.strip():
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Explicit 'subject' is required for service permission reads.",
+            )
+        if requester and requester.strip() != identity.actor:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="DENY:REQUESTER_SPOOFING")
+        effective_requester = identity.actor
+    return {"permissions": svc.list_permissions(subject=subject, requester=effective_requester, state=state, limit=limit)}
 
 
 @router.post("/vajra/audit", status_code=status.HTTP_201_CREATED)
 def create_vajra_audit_entry(
     body: AuditProvenanceRequest,
     request: Request,
-    identity: AuthIdentity = Depends(require_admin_operator),
+    identity: AuthIdentity = Depends(_require_admin_or_sarathi_service),
 ) -> Dict[str, Any]:
     svc = _get_vajra_service(request)
-    bound_body = body.model_copy(update={"actor": identity.actor})
+    updates: Dict[str, Any] = {"actor": identity.actor}
+    if identity.is_service_identity:
+        allowed_statuses = {"completed", "failed", "recorded"}
+        if body.status not in allowed_statuses:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=f"Service audit status must be one of {sorted(allowed_statuses)}.",
+            )
+        if identity.trace_id:
+            updates["trace_id"] = identity.trace_id
+    bound_body = body.model_copy(update=updates)
     return svc.record_audit_provenance(bound_body)
 
 
@@ -426,16 +473,31 @@ def list_vajra_audit_entries(
     request: Request,
     trace_id: Optional[str] = Query(default=None),
     limit: int = Query(default=50, ge=1, le=200),
-    identity: AuthIdentity = Depends(require_admin_operator),
+    identity: AuthIdentity = Depends(_require_admin_or_sarathi_service),
 ) -> Dict[str, Any]:
     svc = _get_vajra_service(request)
+    if identity.is_service_identity:
+        rows = svc.list_audit_provenance(trace_id=trace_id, actor=identity.actor, limit=limit)
+        permitted_fields = (
+            "trace_id",
+            "request_id",
+            "capability_id",
+            "dataset_id",
+            "action",
+            "status",
+            "content_digest",
+            "record_count",
+            "entry_hash",
+            "created_at",
+        )
+        return {"audit_entries": [{k: r.get(k) for k in permitted_fields} for r in rows]}
     return {"audit_entries": svc.list_audit_provenance(trace_id=trace_id, limit=limit)}
 
 
 @router.get("/vajra/audit/verify")
 def verify_vajra_audit_chain(
     request: Request,
-    identity: AuthIdentity = Depends(require_admin_operator),
+    identity: AuthIdentity = Depends(_require_admin_or_sarathi_service),
 ) -> Dict[str, Any]:
     svc = _get_vajra_service(request)
     return svc.verify_audit_chain()
@@ -494,12 +556,16 @@ def intelligence_get_events(
         except VajraPermissionDeniedError as exc:
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
 
+    allowed_actors: Optional[List[str]] = None
+    if not _is_admin_or_operator(identity):
+        allowed_actors = [subject, effective_requester]
     try:
         page = svc.get_intelligence_events(
             cursor=cursor,
             limit=limit,
             trace_id=trace_id,
             action=action,
+            allowed_actors=allowed_actors,
         )
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc

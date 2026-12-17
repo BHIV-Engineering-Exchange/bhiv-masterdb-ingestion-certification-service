@@ -15,14 +15,19 @@ from auth.service import AuthService, AuthTokenError, log_security_decision
 # Service identities are denied on any unmapped route (fail closed).
 _SARATHI_ROUTE_BINDINGS: Tuple[Tuple[str, str, Tuple[str, ...]], ...] = (
     ("GET", "/production/health", ("masterdb.read@v1",)),
-    ("GET", "/production/audit", ("masterdb.vajra.audit.read@v1", "masterdb.read@v1")),
+    ("GET", "/production/audit", ("masterdb.vajra.audit.read@v1",)),
     ("GET", "/tantra/capabilities", ("masterdb.read@v1", "masterdb.capabilities.read@v1")),
-    ("POST", "/tantra/access/request", ("masterdb.tantra.read@v1", "masterdb.capabilities.read@v1")),
-    ("GET", "/vajra/intelligence/events", ("masterdb.vajra.read@v1", "masterdb.read@v1")),
-    ("GET", "/vajra/intelligence/permissions/status", ("masterdb.vajra.read@v1", "masterdb.read@v1")),
-    ("GET", "/vajra/users/", ("masterdb.vajra.read@v1", "masterdb.read@v1")),
-    ("GET", "/vajra/wallets/", ("masterdb.vajra.read@v1", "masterdb.read@v1")),
-    ("GET", "/vajra/transactions/", ("masterdb.vajra.read@v1", "masterdb.read@v1")),
+    ("POST", "/tantra/access/request", ("masterdb.tantra.read@v1",)),
+    ("POST", "/access/request", ("masterdb.tantra.read@v1",)),
+    ("POST", "/capabilities/access/request", ("masterdb.tantra.read@v1",)),
+    ("GET", "/vajra/intelligence/events", ("masterdb.vajra.read@v1",)),
+    ("GET", "/vajra/intelligence/permissions/status", ("masterdb.vajra.read@v1",)),
+    ("GET", "/vajra/users/", ("masterdb.vajra.read@v1",)),
+    ("GET", "/vajra/wallets/", ("masterdb.vajra.read@v1",)),
+    ("POST", "/vajra/wallets", ("masterdb.vajra.write@v1",)),
+    ("GET", "/vajra/transactions/", ("masterdb.vajra.read@v1",)),
+    ("POST", "/vajra/transactions", ("masterdb.vajra.write@v1",)),
+    ("PATCH", "/vajra/transactions/", ("masterdb.vajra.write@v1",)),
     ("GET", "/vajra/permissions", ("masterdb.vajra.permissions.read@v1",)),
     ("POST", "/vajra/permissions", ("masterdb.vajra.permissions.write@v1",)),
     ("GET", "/vajra/audit/verify", ("masterdb.vajra.audit.read@v1",)),
@@ -35,7 +40,7 @@ def _match_sarathi_route_policies(method: str, path: str) -> Optional[Tuple[str,
     m = (method or "GET").upper()
     p = path or "/"
     if m == "POST" and p.startswith("/tantra/capabilities/") and p.endswith("/retrieve"):
-        return ("masterdb.tantra.read@v1", "masterdb.capabilities.read@v1")
+        return ("masterdb.tantra.read@v1",)
     for rule_method, prefix, policies in _SARATHI_ROUTE_BINDINGS:
         if m != rule_method:
             continue
@@ -53,11 +58,33 @@ def _enforce_sarathi_service_policy(request: Optional[Request], identity: AuthId
         return
     method = getattr(request, "method", "GET")
     path = getattr(getattr(request, "url", None), "path", "")
+    policy = identity.policy_reference or ""
     allowed_policies = _match_sarathi_route_policies(method, path)
     if not allowed_policies:
+        log_security_decision(
+            logger=logger,
+            outcome="DENY",
+            reason_code="DENY:ROUTE_NOT_PERMITTED_FOR_SERVICE",
+            policy_reference=policy or path,
+            actor_reference=identity.actor,
+            correlation_id=identity.trace_id,
+            trace_id=identity.trace_id,
+            execution_id=identity.execution_id,
+            jti=identity.jti,
+        )
         raise HTTPException(status_code=403, detail="DENY:ROUTE_NOT_PERMITTED_FOR_SERVICE")
-    policy = identity.policy_reference or ""
     if policy not in allowed_policies:
+        log_security_decision(
+            logger=logger,
+            outcome="DENY",
+            reason_code="DENY:POLICY_MISMATCH",
+            policy_reference=policy or path,
+            actor_reference=identity.actor,
+            correlation_id=identity.trace_id,
+            trace_id=identity.trace_id,
+            execution_id=identity.execution_id,
+            jti=identity.jti,
+        )
         raise HTTPException(
             status_code=403,
             detail=f"DENY:POLICY_MISMATCH: Route requires one of {list(allowed_policies)}, got '{policy}'",
@@ -71,10 +98,29 @@ def _enforce_sarathi_service_policy(request: Optional[Request], identity: AuthId
             required_operation=req_op,
         )
     except SarathiAuthorizationError as exc:
+        log_security_decision(
+            logger=logger,
+            outcome="DENY",
+            reason_code="DENY:SARATHI_POLICY_DENIED",
+            policy_reference=policy or path,
+            actor_reference=identity.actor,
+            correlation_id=identity.trace_id,
+            trace_id=identity.trace_id,
+            execution_id=identity.execution_id,
+            jti=identity.jti,
+        )
         raise HTTPException(status_code=403, detail=f"DENY:SARATHI_POLICY_DENIED: {exc}") from exc
 
-    is_write = bool(meta.get("is_write", False)) or method.upper() in ("POST", "PUT", "PATCH", "DELETE")
-    if is_write and policy != "masterdb.tantra.read@v1" and policy != "masterdb.capabilities.read@v1":
+    is_grant_create = method.upper() == "POST" and path in (
+        "/tantra/access/request",
+        "/access/request",
+        "/capabilities/access/request",
+    )
+    is_retrieve_read = method.upper() == "POST" and path.startswith("/tantra/capabilities/") and path.endswith("/retrieve")
+    is_write = bool(meta.get("is_write", False)) or is_grant_create or (
+        method.upper() in ("POST", "PUT", "PATCH", "DELETE") and not is_retrieve_read
+    )
+    if is_write:
         try:
             active_auth._get_replay_store().record_write_decision(
                 decision_sub=identity.decision_sub or identity.actor,
@@ -82,9 +128,31 @@ def _enforce_sarathi_service_policy(request: Optional[Request], identity: AuthId
                 evaluator_id=identity.evaluator_id or identity.actor,
             )
         except SarathiReplayError as exc:
+            log_security_decision(
+                logger=logger,
+                outcome="DENY",
+                reason_code="DENY:REPLAY",
+                policy_reference=policy or path,
+                actor_reference=identity.actor,
+                correlation_id=identity.trace_id,
+                trace_id=identity.trace_id,
+                execution_id=identity.execution_id,
+                jti=identity.jti,
+            )
             raise HTTPException(status_code=401, detail=f"DENY:REPLAY: {exc}") from exc
         except SarathiReplayStorageError as exc:
             raise HTTPException(status_code=401, detail=f"DENY:REPLAY_STORAGE_UNAVAILABLE: {exc}") from exc
+    log_security_decision(
+        logger=logger,
+        outcome="ALLOW",
+        reason_code="ALLOW:SARATHI_POLICY_AUTHORIZED",
+        policy_reference=policy or path,
+        actor_reference=identity.actor,
+        correlation_id=identity.trace_id,
+        trace_id=identity.trace_id,
+        execution_id=identity.execution_id,
+        jti=identity.jti,
+    )
     request.state._sarathi_policy_checked = True
 
 logger = logging.getLogger("masterdb.security")
@@ -161,7 +229,12 @@ get_identity = build_identity_dependency(_default_auth_service)
 # Dependency to enforce admin/operator roles
 def require_admin_operator(identity: AuthIdentity = Depends(get_identity)):
     """Ensures the caller has an admin or operator role."""
-    env_mode = (os.environ.get("ENVIRONMENT") or os.environ.get("APP_ENV") or "").strip().lower()
+    env_mode = (
+        os.environ.get("ENVIRONMENT")
+        or os.environ.get("APP_ENV")
+        or os.environ.get("MASTERDB_ENV")
+        or ""
+    ).strip().lower()
     is_prod = env_mode in ("production", "prod")
     admin_actors = set() if is_prod else {
         a.strip().lower()
