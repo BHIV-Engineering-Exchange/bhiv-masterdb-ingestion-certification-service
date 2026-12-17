@@ -1,13 +1,52 @@
 from datetime import datetime, timezone
 import json
 from pathlib import Path
+import re
 from typing import Any, Dict, List, Optional
+
+_SAFE_SEGMENT_RE = re.compile(r"^[A-Za-z0-9_-][A-Za-z0-9._-]{0,127}$")
+
+
+def _validate_safe_segment(value: str, label: str = "identifier") -> str:
+    """Validate that an artifact key or path segment is safe and cannot traverse directories."""
+    if not isinstance(value, str):
+        raise ValueError(f"Invalid {label}: must be a string.")
+    cleaned = value.strip()
+    if (
+        not cleaned
+        or ".." in cleaned
+        or "/" in cleaned
+        or "\\" in cleaned
+        or ":" in cleaned
+        or "\x00" in cleaned
+        or not _SAFE_SEGMENT_RE.match(cleaned)
+    ):
+        raise ValueError(f"Invalid {label}: unsafe characters or path traversal pattern.")
+    return cleaned
 
 
 class ArtifactStore:
     def __init__(self, reports_dir: str = "reports") -> None:
         self.reports_dir = Path(reports_dir)
         self.reports_dir.mkdir(parents=True, exist_ok=True)
+        self._base_resolved = self.reports_dir.resolve()
+
+    def _resolve_contained_path(self, *segments: str) -> Path:
+        """Resolve a path strictly inside self.reports_dir, blocking traversal and symlinks."""
+        candidate = self.reports_dir
+        for seg in segments:
+            candidate = candidate / seg
+            if candidate.is_symlink():
+                raise ValueError("Unsafe symlink detected in ArtifactStore path.")
+        resolved = candidate.resolve(strict=False)
+        base = self.reports_dir.resolve()
+        try:
+            resolved.relative_to(base)
+        except ValueError as exc:
+            raise ValueError("Path escapes ArtifactStore root directory.") from exc
+        if resolved == base:
+            raise ValueError("Resolved path must target a file inside ArtifactStore.")
+        return resolved
 
     def ping(self) -> bool:
         """Verifies the storage directory is accessible and writable."""
@@ -19,7 +58,8 @@ class ArtifactStore:
         return True
 
     def report_path(self, dataset_id: str) -> Path:
-        return self.reports_dir / f"{dataset_id}.json"
+        safe_id = _validate_safe_segment(dataset_id, "dataset_id")
+        return self._resolve_contained_path(f"{safe_id}.json")
 
     def save(self, dataset_id: str, report: Dict[str, Any]) -> Dict[str, Any]:
         path = self.report_path(dataset_id)
@@ -84,9 +124,11 @@ class ArtifactStore:
         metadata: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         """Persist target dataset records into the file store."""
-        target_dir = self.reports_dir / "target_data" / target_database
+        safe_db = _validate_safe_segment(target_database, "target_database")
+        safe_ds = _validate_safe_segment(dataset_id, "dataset_id")
+        target_dir = self._resolve_contained_path("target_data", safe_db)
         target_dir.mkdir(parents=True, exist_ok=True)
-        dataset_file = target_dir / f"{dataset_id}.json"
+        dataset_file = self._resolve_contained_path("target_data", safe_db, f"{safe_ds}.json")
         now = datetime.now(timezone.utc).isoformat()
         payload = {
             "target_database": target_database,
@@ -111,7 +153,9 @@ class ArtifactStore:
         }
 
     def get_target_dataset(self, target_database: str, dataset_id: str) -> Optional[Dict[str, Any]]:
-        dataset_file = self.reports_dir / "target_data" / target_database / f"{dataset_id}.json"
+        safe_db = _validate_safe_segment(target_database, "target_database")
+        safe_ds = _validate_safe_segment(dataset_id, "dataset_id")
+        dataset_file = self._resolve_contained_path("target_data", safe_db, f"{safe_ds}.json")
         if not dataset_file.exists():
             return None
         with dataset_file.open("r", encoding="utf-8") as f:
@@ -121,7 +165,9 @@ class ArtifactStore:
     def list_target_records(
         self, target_database: str, dataset_id: str, limit: int = 100, offset: int = 0
     ) -> List[Dict[str, Any]]:
-        dataset_file = self.reports_dir / "target_data" / target_database / f"{dataset_id}.json"
+        safe_db = _validate_safe_segment(target_database, "target_database")
+        safe_ds = _validate_safe_segment(dataset_id, "dataset_id")
+        dataset_file = self._resolve_contained_path("target_data", safe_db, f"{safe_ds}.json")
         if not dataset_file.exists():
             return []
         with dataset_file.open("r", encoding="utf-8") as f:
