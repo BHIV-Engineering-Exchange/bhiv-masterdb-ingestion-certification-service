@@ -33,6 +33,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
+  IMAGE_NAME: masterdb-ingestion-certification-service
   DEPLOY_DIR: MASTERDB
   CONTAINER_NAME: masterdb-api
   POSTGRES_CONTAINER: masterdb-postgres
@@ -69,13 +70,24 @@ jobs:
           fi
           echo "Verified GitHub 'production' environment has required reviewers configured."
 
-      - name: Validate immutable image digest and commit SHA inputs
+      - name: Validate immutable image digest, trusted repo, and commit SHA
         env:
           IMAGE_DIGEST: ${{ inputs.image_digest }}
           COMMIT_SHA: ${{ inputs.commit_sha }}
+          DOCKER_USERNAME: ${{ secrets.DOCKER_USERNAME }}
+          DOCKER_PASSWORD: ${{ secrets.DOCKER_PASSWORD }}
         shell: bash
         run: |
           set -euo pipefail
+          if [ -z "$DOCKER_USERNAME" ]; then
+            echo "ERROR: DOCKER_USERNAME secret is required to verify trusted repository." >&2
+            exit 1
+          fi
+          TRUSTED_PREFIX="${DOCKER_USERNAME}/${IMAGE_NAME}@sha256:"
+          if [[ "$IMAGE_DIGEST" != "${TRUSTED_PREFIX}"* ]]; then
+            echo "ERROR: image_digest must belong to trusted repository '${TRUSTED_PREFIX}...'; got '$IMAGE_DIGEST'." >&2
+            exit 1
+          fi
           if [[ ! "$IMAGE_DIGEST" =~ ^.+@sha256:[0-9a-fA-F]{64}$ ]]; then
             echo "ERROR: image_digest must be an immutable digest (<repo>@sha256:<64-hex>); got '$IMAGE_DIGEST'." >&2
             exit 1
@@ -88,6 +100,19 @@ jobs:
             echo "ERROR: commit_sha must be 7-40 hex characters; got '$COMMIT_SHA'." >&2
             exit 1
           fi
+          if ! git cat-file -e "${COMMIT_SHA}^{commit}" 2>/dev/null; then
+            echo "ERROR: commit_sha '${COMMIT_SHA}' does not exist in this repository." >&2
+            exit 1
+          fi
+          SHORT_SHA="${COMMIT_SHA::7}"
+          echo "$DOCKER_PASSWORD" | docker login --username "$DOCKER_USERNAME" --password-stdin
+          RESOLVED_DIGEST="$(docker buildx imagetools inspect "${DOCKER_USERNAME}/${IMAGE_NAME}:${SHORT_SHA}" --format '{{json .Manifest.Digest}}' | tr -d '"')"
+          EXPECTED_DIGEST="${DOCKER_USERNAME}/${IMAGE_NAME}@${RESOLVED_DIGEST}"
+          if [ "$IMAGE_DIGEST" != "$EXPECTED_DIGEST" ]; then
+            echo "ERROR: image_digest '$IMAGE_DIGEST' does not match published digest '$EXPECTED_DIGEST' for commit ${SHORT_SHA}." >&2
+            exit 1
+          fi
+          echo "Verified trusted repository and commit-to-digest correspondence: ${EXPECTED_DIGEST}"
 
       - name: Install sshpass
         run: |
@@ -210,8 +235,9 @@ jobs:
           VM_PORT: ${{ secrets.VM_PORT }}
           DOCKER_USERNAME: ${{ secrets.DOCKER_USERNAME }}
           DOCKER_PASSWORD: ${{ secrets.DOCKER_PASSWORD }}
+          ALLOW_MIGRATION_ROLLBACK: ${{ inputs.allow_migration_rollback }}
         shell: bash
         run: |
           sshpass -p "$VM_PASSWORD" scp -o StrictHostKeyChecking=no -P "$VM_PORT" scripts/vm_deploy_rollback.sh "$VM_USERNAME@$VM_IP:$DEPLOY_DIR/"
           sshpass -p "$VM_PASSWORD" ssh -o StrictHostKeyChecking=no -p "$VM_PORT" "$VM_USERNAME@$VM_IP" \
-            "echo '$DOCKER_PASSWORD' | docker login --username '$DOCKER_USERNAME' --password-stdin && chmod +x '$DEPLOY_DIR/vm_deploy_rollback.sh' && DEPLOY_DIR='$DEPLOY_DIR' START_PORT='$START_PORT' bash '$DEPLOY_DIR/vm_deploy_rollback.sh' rollback"
+            "echo '$DOCKER_PASSWORD' | docker login --username '$DOCKER_USERNAME' --password-stdin && chmod +x '$DEPLOY_DIR/vm_deploy_rollback.sh' && DEPLOY_DIR='$DEPLOY_DIR' START_PORT='$START_PORT' ALLOW_MIGRATION_ROLLBACK='$ALLOW_MIGRATION_ROLLBACK' bash '$DEPLOY_DIR/vm_deploy_rollback.sh' rollback"

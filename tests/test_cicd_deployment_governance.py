@@ -46,6 +46,9 @@ def test_cicd_workflow_separates_merge_from_production_deploy():
     assert "deploy" not in jobs
     assert "rollback" not in jobs
     assert jobs["build"]["outputs"]["image_digest"]
+    assert jobs["build"]["if"] == "github.event_name == 'push' && github.ref == 'refs/heads/main'"
+    test_job_text = yaml.safe_dump(jobs["test"])
+    assert "secrets." not in test_job_text
 
 
 def test_deploy_production_workflow_enforces_gates_and_concurrency():
@@ -68,6 +71,16 @@ def test_deploy_production_workflow_enforces_gates_and_concurrency():
         steps_text = "\n".join(str(s.get("run", "")) for s in job["steps"])
         assert "environments/production" in steps_text
         assert "required_reviewers" in steps_text
+        step_names = [s.get("name", "") for s in job["steps"]]
+        gate_idx = step_names.index("Fail closed if production approval gate is not configured")
+        ssh_idx = next(i for i, n in enumerate(step_names) if "sshpass" in n.lower())
+        assert gate_idx < ssh_idx
+
+    deploy_steps_text = "\n".join(str(s.get("run", "")) for s in data["jobs"]["deploy"]["steps"])
+    assert "TRUSTED_PREFIX=" in deploy_steps_text
+    assert "git cat-file -e" in deploy_steps_text
+    assert "imagetools inspect" in deploy_steps_text
+    assert "umask 077" in DEPLOY_SCRIPT.read_text(encoding="utf-8")
 
 
 def _setup_mock_env(tmp_path: Path, fail_new_health: bool = False):
