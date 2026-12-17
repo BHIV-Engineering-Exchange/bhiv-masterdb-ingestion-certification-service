@@ -136,11 +136,6 @@ class PackageRegistryService:
                     )
             except KeyError:
                 pass
-        now_dt = datetime.now(timezone.utc)
-        if self._last_created_at is not None and now_dt <= self._last_created_at:
-            now_dt = self._last_created_at + timedelta(microseconds=1)
-        self._last_created_at = now_dt
-        package.created_at = now_dt.isoformat()
 
         transition = PackageTransition(
             from_status=current_status,
