@@ -543,11 +543,15 @@ class VajraRepositoryService:
                 session.commit()
                 return self._audit_to_dict(row)
 
-    def list_audit_provenance(self, trace_id: Optional[str] = None, limit: int = 50) -> List[Dict[str, Any]]:
+    def list_audit_provenance(
+        self, trace_id: Optional[str] = None, actor: Optional[str] = None, limit: int = 50
+    ) -> List[Dict[str, Any]]:
         with Session(self._engine) as session:
             stmt = select(VajraAuditAndProvenance)
             if trace_id:
                 stmt = stmt.where(VajraAuditAndProvenance.trace_id == trace_id)
+            if actor:
+                stmt = stmt.where(VajraAuditAndProvenance.actor == actor)
             stmt = stmt.order_by(desc(VajraAuditAndProvenance.created_at), desc(VajraAuditAndProvenance.id)).limit(limit)
             rows = session.execute(stmt).scalars().all()
             return [self._audit_to_dict(r) for r in rows]
@@ -601,6 +605,7 @@ class VajraRepositoryService:
         limit: int = 20,
         trace_id: Optional[str] = None,
         action: Optional[str] = None,
+        allowed_actors: Optional[List[str]] = None,
     ) -> Dict[str, Any]:
         """Read-only cursor-paginated event retrieval from audit_and_provenance."""
         limit = max(1, min(limit, 100))
@@ -610,6 +615,11 @@ class VajraRepositoryService:
                 stmt = stmt.where(VajraAuditAndProvenance.trace_id == trace_id)
             if action:
                 stmt = stmt.where(VajraAuditAndProvenance.action == action)
+            if allowed_actors is not None:
+                clean_actors = [a for a in allowed_actors if a]
+                if not clean_actors:
+                    return {"events": [], "next_cursor": None}
+                stmt = stmt.where(VajraAuditAndProvenance.actor.in_(clean_actors))
             if cursor:
                 cursor_ts, cursor_id = _decode_cursor(cursor)
                 stmt = stmt.where(

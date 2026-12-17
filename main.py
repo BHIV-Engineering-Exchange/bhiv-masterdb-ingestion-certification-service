@@ -247,9 +247,45 @@ from canonical_repository.store import PermissionDeniedError as CanonicalPermiss
 
 
 
+from contextlib import asynccontextmanager
+import asyncio
+
+
+@asynccontextmanager
+async def _app_lifespan(fastapi_app: FastAPI):
+    stop_event = asyncio.Event()
+
+    async def _purge_loop():
+        interval = max(30, int(os.environ.get("SARATHI_REPLAY_PURGE_INTERVAL_SECONDS", "300")))
+        while not stop_event.is_set():
+            try:
+                await asyncio.wait_for(stop_event.wait(), timeout=interval)
+                break
+            except asyncio.TimeoutError:
+                pass
+            try:
+                active_auth = globals().get("auth_service")
+                if active_auth is not None and (active_auth._sarathi_enabled or active_auth.is_production):
+                    active_auth._get_replay_store().purge_expired_jtis()
+            except Exception as exc:
+                logger.warning("Scheduled Sarathi replay purge failed: %s", exc)
+
+    task = asyncio.create_task(_purge_loop())
+    try:
+        yield
+    finally:
+        stop_event.set()
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+
+
 app = FastAPI(
     title="MASTERDB Core Knowledge Platform",
     version="1.3.0",
+    lifespan=_app_lifespan,
 )
 
 # ── CORS ─────────────────────────────────────────────────────────────────────

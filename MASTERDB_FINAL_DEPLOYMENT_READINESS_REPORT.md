@@ -1,35 +1,28 @@
-# MasterDB Final Deployment Readiness Report (Phase 16 Update)
+# MasterDB Final Deployment Readiness Report
 
-**Date:** 2026-12-17
-**Open Pull Requests:**
-- **CI/CD Governance PR (`fix/cicd-deployment-governance` -> `main`):** Separates merge/build from manual `workflow_dispatch` production deployment, adds `environment: production` fail-closed approval gate, `concurrency` lock, and immutable-digest `scripts/vm_deploy_rollback.sh`.
-- **PR #24 (`fix/artifactstore-path-traversal` -> `main`, `d6e431f`):** `ArtifactStore` path containment & `request_id` validation hotfix (`OPEN`, `MERGEABLE`, `CLEAN`).
-- **PR #25 (`feat/vajra-sarathi-eddsa-auth` -> `main`, `877344c`):** Phase 14 hardening, normalized privileged role blocking (`FOREST_OFFICER`, `ADMIN`, mixed-case), `MASTERDB_ENV=production` VAJRA detection, and live Sarathi staging E2E (`18/18 PASSED`).
-
----
-
-## 1. Phase 16 Verification Evidence
-
-- **CI/CD & Rollback Simulation (`tests/test_cicd_deployment_governance.py`):** **15 passed, 0 failed** (workflow separation, gate ordering, 5 fail-closed approval-gate cases, untrusted-repo rejection, 4 invalid/mutable image rejections, previous-digest capture, simulated health-failure auto-rollback, and manual rollback).
-- **Independently Verified Operational Controls (`gh api` & Docker Hub API):**
-  - Only `cicd.yml` and `deploy-production.yml` exist in `.github/workflows/`.
-  - `GET .../environments/production` and `GET .../branches/main/protection` both currently return **HTTP `404 Not Found`** (must be configured by repo admin before any production deployment).
-  - Live GitHub Actions CI (`MasterDB CI Build & Test`) passed (`Test Application` `1m23s`, `Build and Push` `skipping` on `pull_request`).
-- **Verified Production & Rollback Digests (Docker Hub Read-Only API):**
-  - Current production (`9f2f420`): `sha256:32d067548ecc7f4090fc2a93029da273ab94c568cbe9602c24e76d41ac1b49c2`
-  - Rollback (`2065d70`): `sha256:2dc02bb7a0f7deea7cf5448ddc1692943ce4b4369d61badef1b5dd83ecac5793`
-- **Timestamp-Tie Fix (`services/dataset_retrieval_service.py`):** Added deterministic `_version_sort_key(dataset_version)` tie-breaking so `created_at` millisecond ties no longer fall back to random `package_id` hexes.
-- **RS256 & Policy Governance:** RS256 backward compatibility remains preserved; all 8 unconfirmed policies remain `confirmed: False` (fail-closed); retirement requires M1–M7 completion and Kavy's explicit approval.
+**Date:** 2026-12-17  
+**Integrated `main` Baseline:**
+- **PR #26 (`fix/cicd-deployment-governance`):** **MERGED** (`d520f7ac12cafc05e2354f89de3e0351dd3097c6` @ `2026-12-17T09:26:40Z`; post-merge CI run `50020500354` **PASSED** without auto-deploy).
+- **PR #24 (`fix/artifactstore-path-traversal`):** **MERGED** (`6c672ccb67a54aafb60cf0c8f82ef8ee037e698c` @ `2026-12-17T09:32:30Z`).
+- **PR #25 (`feat/vajra-sarathi-eddsa-auth` -> `main`):** Synchronized with latest `origin/main` (`6c672cc`), preserving PR #24's `_SAFE_SEGMENT_RE` (`^[A-Za-z0-9_-][A-Za-z0-9._-]{0,127}$`) and all PR #26 deployment governance controls (`.github/workflows/cicd.yml`, `.github/workflows/deploy-production.yml`, `scripts/vm_deploy_rollback.sh`, `tests/test_cicd_deployment_governance.py`).
 
 ---
 
-## 2. Recommended Merge Order & Remaining External Blockers
+## 1. Post-Merge PR #25 Verification & Governance Summary
 
-1. **Repo Admin (Kavy):** Create GitHub `production` Environment with **Required Reviewers** (`gh api .../environments` currently reports `0` environments).
-2. **Merge Order (after explicit review & merge approval):**
-   1. Merge `fix/cicd-deployment-governance` into `main` first (disables legacy auto-deploy on `push` to `main`).
-   2. Merge PR #24 (`fix/artifactstore-path-traversal`).
-   3. Synchronize PR #25 (`feat/vajra-sarathi-eddsa-auth`) against `main`, re-run full regression, and merge PR #25.
-3. **Alay (DevOps):** Provide production VM NTP synchronization evidence (`timedatectl` / `chronyc`) and verify production `.env` against [MASTERDB_PRODUCTION_CONFIGURATION_CHECKLIST.md](MASTERDB_PRODUCTION_CONFIGURATION_CHECKLIST.md).
-4. **Hemanth (Sarathi):** Confirm audit correlation logs for the `18/18` staging verification run (`SARATHI_AUDIT_CORRELATION_REPORT.md` on PR #25).
-5. **Production Deployment:** Explicitly **NOT authorized** until the above blockers are cleared and `workflow_dispatch` is approved via the `production` Environment gate.
+- **RS256 & VAJRA Hardening:** Normalized privileged role blocking (`FOREST_OFFICER`, `ADMIN`, mixed-case variants) across `auth/models.py`, `auth/service.py`, `security/middleware.py`, `auth/dependencies.py`, `auth/sarathi_registry.py`, and `api/vajra.py`; `MASTERDB_ENV=production` honored via `is_production_env()`.
+- **Post-Merge Revalidation on Synchronized PR #25:**
+  - **Focused Security, Replay, VAJRA, RS256, ArtifactStore & Governance Suites (`6` test files):** **121 passed, 0 failed** (`52.20s`).
+  - **Complete Local Regression Suite (`pytest --tb=short -q`, no exclusions):** **1,224 passed, 1 skipped, 0 failed** (`416.49s` / `0:06:56`; 1 skip is `tests/test_production_verify_auth.py` when `.env.dev` is absent).
+- **Fail-Closed Policy Matrix:** All 8 unconfirmed policies in `auth/sarathi_registry.py` (`POLICY_OPERATION_MAP`) remain `confirmed: False`.
+- **RS256 Compatibility:** Preserved for non-privileged `ecosystem-reader` consumers until Milestone M1–M7 completion and explicit Kavy sign-off (`MASTERDB_RS256_DEPRECATION_PLAN.md`).
+- **Test Caller Scope:** `bhiv.masterdb.e2e_client.test.v1` remains suspended / staging-only.
+
+---
+
+## 2. Remaining External Blockers Before Production Deployment
+
+1. **Kavy (Repo Admin):** Create GitHub `production` Environment (Required Reviewers, Prevent self-review, `main`-only, admin bypass disabled), configure `main` branch protection, and authorize merge of **PR #25**.
+2. **Alay (DevOps):** Provide production VM NTP evidence (`timedatectl` / `chronyc`), verify `.env` against `MASTERDB_PRODUCTION_CONFIGURATION_CHECKLIST.md`, and run the live Docker container rollback smoke check on staging/VM.
+3. **Consumer Owners (Milestone M2):** Complete external repo audits for TANTRA Core, TANTRA Execution, and external Python helper; migrate `bhiv-cmo-agent` off cached/static RS256 tokens.
+4. **Hemanth (Sarathi):** Confirm audit correlation sign-off on PR #25.

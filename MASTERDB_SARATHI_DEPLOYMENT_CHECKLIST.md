@@ -47,6 +47,6 @@ AUTH_ENTITLED_APPS_TANTRA_SARATHI_READER=TANTRA
 
 ## 3. Staged Rollout & Rollback
 
-1. **Stage 1 (Dual-Stack):** Deploy with `JWT_ALGORITHM=RS256,EdDSA` and `AUTH_SARATHI_ENABLED=true`. Verify `/ready` (`vajra_db: "ok"`). *(Phase 13 live Sarathi v1.5 E2E verified 13/13 PASS [12 EdDSA + 1 RS256 compat] locally on dual instances + PostgreSQL 17; see `SARATHI_LIVE_E2E_VERIFICATION_REPORT.md`.)*
-2. **Stage 2 (Sarathi-Only):** Once RS256 clients migrate, set `JWT_ALGORITHM=EdDSA` and remove `AUTH_JWT_PUBLIC_KEY*` / `AUTH_ISSUER=tantra-sarathi`.
-3. **Rollback:** Set `AUTH_SARATHI_ENABLED=false` and `JWT_ALGORITHM=RS256` (additive replay tables remain backward-compatible).
+1. **Stage 1 (Staging Migration / Dual-Stack):** Deploy with `JWT_ALGORITHM=RS256,EdDSA`, `AUTH_SARATHI_ENABLED=true`, and NTP active (`<5s` skew vs Sarathi UTC). Verify `/ready` (`vajra_db: "ok"`). *(Phase 13 live Sarathi v1.5 E2E verified 13/13 PASS; Phase 14 security hardening verified 1,191 passed, 1 skipped, 0 failed.)*
+2. **Stage 2 (Recommended Production Target — EdDSA-Only):** Run production with `JWT_ALGORITHM=EdDSA` and remove `AUTH_JWT_PUBLIC_KEY*` / `AUTH_ISSUER=tantra-sarathi` once staging migration is complete (retirement date set by Kavy).
+3. **Rollback:** Set `AUTH_SARATHI_ENABLED=false` and `JWT_ALGORITHM=RS256` (disables EdDSA even if `AUTH_SARATHI_PINNED_KEYS` remains set; additive replay tables remain backward-compatible).

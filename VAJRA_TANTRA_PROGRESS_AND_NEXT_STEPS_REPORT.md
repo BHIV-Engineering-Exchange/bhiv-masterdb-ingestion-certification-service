@@ -17,12 +17,13 @@
 
 ## 2. Actual Test & Verification Results (Observed)
 
-1. **Full Pytest Suite (no exclusions):**
+1. **Full Pytest Suite (no exclusions — Phase 14):**
    ```powershell
    python -m pytest --tb=short -q
    ```
-   - **Result:** **1,148 passed, 1 skipped, 0 failed** in `536.96s` (`0:08:56`), **6 warnings** (FastAPI `HTTP_422_UNPROCESSABLE_ENTITY` deprecation and `Duplicate Operation ID create_backup_admin_backup_get`).
-   - **Skipped (1):** `tests/test_production_verify_auth.py:331` (`pytest.skip(".env.dev not present")`).
+   - **Result:** **1,191 passed, 1 skipped, 0 failed** in `511.87s` (`0:08:31`), **384 warnings** (1 skip: `tests/test_production_verify_auth.py` when `.env.dev` is absent).
+   - **Critical Hotfix PR #24 (`fix/artifactstore-path-traversal` @ `d6e431f`):** `41 passed, 0 failed` (`test_artifact_store_security.py` + `test_gods_eye_view_dams.py`).
+   - **Phase 14 Security Suite (`test_artifact_store_security.py`, `test_sarathi_eddsa_v15_security.py`, `test_phase14_security_hardening.py`):** **55 passed, 0 failed** (`17.27s`).
 2. **Sarathi v1.5 EdDSA Security & Official Test Vector Suite (`tests/test_sarathi_eddsa_v15_security.py`):**
    - **12 passed, 0 failed** (`5.91s`), including `sarathi_nonprod_request_tantra_decision.json` and `sarathi_nonprod_signed_request_vector.json` cryptographic verification, non-`/production/*` single-consume (`/tantra/capabilities`), and startup hardening.
 3. **Phase 12 Local PostgreSQL 17 & Swagger UI Re-Verification (`6d21f7e`):**

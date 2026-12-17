@@ -162,6 +162,19 @@ class SarathiReplayStore:
         except SQLAlchemyError as exc:
             raise SarathiReplayStorageError(f"Replay store unavailable: {exc}") from exc
 
+    def is_write_decision_consumed(self, decision_sub: str) -> bool:
+        """Return True if the lowercase decision_sub has already been recorded for a write."""
+        if not decision_sub or not str(decision_sub).strip():
+            return False
+        norm_sub_lower = str(decision_sub).strip().lower()
+        with self._engine.connect() as conn:
+            row = conn.execute(
+                select(SARATHI_WRITE_DECISIONS.c.decision_sub_lower).where(
+                    SARATHI_WRITE_DECISIONS.c.decision_sub_lower == norm_sub_lower
+                )
+            ).first()
+            return row is not None
+
     def is_jti_consumed(self, jti: str) -> bool:
         try:
             with self._engine.connect() as conn:
