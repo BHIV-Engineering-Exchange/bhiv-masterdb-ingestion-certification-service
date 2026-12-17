@@ -28,6 +28,12 @@ def client() -> TestClient:
     return TestClient(main.app)
 
 
+def gov_auth_headers(role: str, actor: str = "gov-test-actor") -> Dict[str, str]:
+    """Mint a real signed JWT for governance integration tests."""
+    token, _ = main.auth_service.issue_token(actor=actor, roles=[role])
+    return {"Authorization": f"Bearer {token}"}
+
+
 @pytest.fixture
 def valid_dataset_payload() -> Dict[str, Any]:
     """Sample valid dataset payload compliant with MasterDB schema."""

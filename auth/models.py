@@ -1,7 +1,6 @@
 """
 Auth — data models.
 """
-from typing import List, Optional
 from typing import Dict, List, Optional
 
 from pydantic import BaseModel, Field
@@ -55,10 +54,17 @@ class AuthIdentity(BaseModel):
     actor: str
     roles: List[str] = Field(default_factory=list)
     scopes: List[str] = Field(default_factory=list)
+    entitlements: List[str] = Field(default_factory=list)
     auth_method: str = "RS256"
     issuer: Optional[str] = None
     is_tantra_verified: bool = False
     jti: Optional[str] = None
+    is_service_identity: bool = False
+    evaluator_id: Optional[str] = None
+    decision_sub: Optional[str] = None
+    policy_reference: Optional[str] = None
+    trace_id: Optional[str] = None
+    execution_id: Optional[str] = None
 
     def has_scope(self, required_scope: str) -> bool:
         """Check if identity possesses the required scope or admin privilege."""

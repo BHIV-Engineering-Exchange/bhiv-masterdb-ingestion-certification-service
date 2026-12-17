@@ -16,9 +16,13 @@ import time
 import uuid
 from enum import Enum
 from typing import Any, Callable, Dict, List, Optional, Set
-from fastapi import Header, HTTPException, Request, Response, status
+from fastapi import Depends, HTTPException, Request, Response, status
 from fastapi.responses import JSONResponse
 from starlette.middleware.base import BaseHTTPMiddleware
+
+from auth.dependencies import get_identity
+from auth.models import AuthIdentity
+from auth.service import log_security_decision
 
 logger = logging.getLogger("masterdb.security")
 
@@ -157,36 +161,40 @@ class ErrorBoundaryMiddleware(BaseHTTPMiddleware):
 
 def require_role(allowed_roles: List[UserRole]) -> Callable:
     """
-    FastAPI dependency factory enforcing role authorization via headers.
-    Checks `X-Role` or `X-User-Role` header against allowed roles.
+    FastAPI dependency factory enforcing role authorization from a cryptographically
+    verified AuthIdentity. Never trusts X-Role, X-User-Role, raw Authorization
+    substrings, or unauthenticated default roles.
     """
-    allowed_values = [r.value for r in allowed_roles]
+    allowed_values = {r.value.lower() for r in allowed_roles}
 
     async def _role_checker(
-        x_role: Optional[str] = Header(None, alias="X-Role"),
-        x_user_role: Optional[str] = Header(None, alias="X-User-Role"),
-        authorization: Optional[str] = Header(None, alias="Authorization"),
+        identity: AuthIdentity = Depends(get_identity),
     ) -> str:
-        role = x_role or x_user_role
-        
-        # If authorization bearer token is provided without explicit role header,
-        # grant default role based on standard credentials
-        if not role and authorization:
-            token = authorization.replace("Bearer ", "").strip()
-            if "admin" in token.lower() or "governor" in token.lower() or "parikshak" in token.lower():
-                role = UserRole.GOVERNOR.value
-            else:
-                role = UserRole.CONSUMER.value
+        identity_roles = {
+            r.strip().lower()
+            for r in (identity.roles or [])
+            if isinstance(r, str) and r.strip()
+        }
 
-        if not role:
-            role = UserRole.CONSUMER.value  # Default fallback role
+        if UserRole.MASTERDB_ADMIN.value in allowed_values and (
+            "bhiv-admin" in identity_roles or "admin" in identity_roles
+        ):
+            return UserRole.MASTERDB_ADMIN.value
 
-        role_normalized = role.strip().lower()
-        if role_normalized not in allowed_values and UserRole.MASTERDB_ADMIN.value not in allowed_values:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail=f"Forbidden: role '{role}' is not in allowed roles {allowed_values}"
-            )
-        return role_normalized
+        matched = identity_roles & allowed_values
+        if matched:
+            return sorted(matched)[0]
+
+        log_security_decision(
+            logger=logger,
+            outcome="DENY",
+            reason_code="DENY:INSUFFICIENT_ROLE",
+            policy_reference="governance.security.middleware.require_role",
+            actor_reference=identity.actor,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Forbidden: roles {sorted(identity_roles)} not in allowed roles {sorted(allowed_values)}",
+        )
 
     return _role_checker

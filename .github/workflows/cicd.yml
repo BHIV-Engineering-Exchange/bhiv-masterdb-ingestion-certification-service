@@ -208,10 +208,13 @@ jobs:
 
           if config.get("ENVIRONMENT", "").lower() != "production":
               errors.append("ENVIRONMENT must be production")
-          if config.get("JWT_ALGORITHM", "").upper() != "RS256":
-              errors.append("JWT_ALGORITHM must be RS256")
-          if not (config.get("AUTH_JWT_PUBLIC_KEY") or config.get("AUTH_JWT_PUBLIC_KEY_PATH")):
+          algs = {a.strip().upper() for a in config.get("JWT_ALGORITHM", "").split(",") if a.strip()}
+          if not algs or not algs.issubset({"RS256", "EDDSA"}):
+              errors.append("JWT_ALGORITHM must be RS256, EdDSA, or RS256,EdDSA")
+          if "RS256" in algs and not (config.get("AUTH_JWT_PUBLIC_KEY") or config.get("AUTH_JWT_PUBLIC_KEY_PATH")):
               errors.append("RS256 public key configuration is missing")
+          if "EDDSA" in algs and not (config.get("AUTH_SARATHI_PINNED_KEYS") or config.get("AUTH_SARATHI_PINNED_KEYS_PATH")):
+              errors.append("Sarathi EdDSA pinned key configuration is missing")
 
           if errors:
               for error in errors:

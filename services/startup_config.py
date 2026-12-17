@@ -238,6 +238,28 @@ def validate_configuration() -> Dict[str, Any]:
         "format": _url_status(pravesh_url) if pravesh_url else "not_set",
     }
 
+    # Sarathi v1.5 EdDSA pinned-key & caller-registry presence-only checks (no secrets exposed)
+    sarathi_keys_set = bool((os.environ.get("AUTH_SARATHI_PINNED_KEYS") or "").strip())
+    sarathi_keys_path = os.environ.get("AUTH_SARATHI_PINNED_KEYS_PATH")
+    sarathi_callers_set = bool((os.environ.get("AUTH_SARATHI_CALLERS_JSON") or "").strip())
+    sarathi_callers_path = os.environ.get("AUTH_SARATHI_CALLERS_PATH")
+    report["AUTH_SARATHI_ENABLED"] = {
+        "set": bool((os.environ.get("AUTH_SARATHI_ENABLED") or "").strip()),
+        "enabled": (os.environ.get("AUTH_SARATHI_ENABLED") or "").strip().lower() in ("1", "true", "yes")
+        or "EDDSA" in jwt_alg
+        or sarathi_keys_set,
+    }
+    report["AUTH_SARATHI_ISSUER"] = {"set": bool((os.environ.get("AUTH_SARATHI_ISSUER") or "").strip())}
+    report["AUTH_SARATHI_AUDIENCE"] = {"set": bool((os.environ.get("AUTH_SARATHI_AUDIENCE") or "").strip())}
+    report["AUTH_SARATHI_PINNED_KEYS"] = {"set": sarathi_keys_set}
+    report["AUTH_SARATHI_PINNED_KEYS_PATH"] = {
+        "set": bool(sarathi_keys_path),
+        "exists": bool(sarathi_keys_path and os.path.exists(sarathi_keys_path)),
+    }
+    report["AUTH_SARATHI_CALLERS"] = {
+        "set": sarathi_callers_set or bool(sarathi_callers_path and os.path.exists(sarathi_callers_path))
+    }
+
     return report
 
 

@@ -239,7 +239,8 @@ def test_schemas_extra_forbid():
 
 def test_api_review_routes():
     """Tests /api/v1/review/evaluate endpoint."""
-    headers = {"X-User-Role": "Auditor"}
+    from tests.governance.conftest import gov_auth_headers
+    headers = gov_auth_headers("auditor")
     payload = {
         "task_id": "T-GOV-F01",
         "candidate_name": "Sara",

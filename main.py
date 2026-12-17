@@ -2081,7 +2081,11 @@ def validate_bcaes_architecture() -> dict:
 
 
 @app.post("/bcaes/convergence/{object_id}")
-def upsert_bcaes_convergence(object_id: str, request: BCAESConvergenceUpdateRequest) -> dict:
+def upsert_bcaes_convergence(
+    object_id: str,
+    request: BCAESConvergenceUpdateRequest,
+    identity: AuthIdentity = Depends(require_admin_operator),
+) -> dict:
     try:
         record = bcaes_registry_service.upsert_convergence(object_id, request)
         return record.model_dump(mode="json")
