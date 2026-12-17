@@ -803,7 +803,13 @@ class CapabilityRegistryService:
         roles: List[str],
         request_data: CapabilityAccessRequest,
     ) -> AccessContract:
-        req_id = request_data.request_id or f"req-{uuid.uuid4().hex[:12]}"
+        if request_data.request_id is not None:
+            cleaned_req_id = request_data.request_id.strip()
+            if not re.match(r"^[A-Za-z0-9_-]{1,64}$", cleaned_req_id):
+                raise CapabilityAccessDeniedError("Invalid request_id: must match ^[A-Za-z0-9_-]{1,64}$.")
+            req_id = cleaned_req_id
+        else:
+            req_id = f"req-{uuid.uuid4().hex[:12]}"
 
         # 0. Validate actor identity
         if not actor or not actor.strip():
@@ -1057,6 +1063,9 @@ class CapabilityRegistryService:
         When no persistent grant_store is configured, falls back to in-memory store (single-process mode).
         """
         if not isinstance(request_id_or_token, str) or not request_id_or_token.strip():
+            return None
+        key_clean = request_id_or_token.strip()
+        if not re.match(r"^[A-Za-z0-9_-]{1,128}$", key_clean):
             return None
 
         if self.grant_store is not None:

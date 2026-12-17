@@ -1,9 +1,12 @@
+import re
 import uuid
 from datetime import datetime, timezone
 from enum import Enum
 from typing import Any, Dict, List, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
+
+_SAFE_REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
 
 def _utcnow() -> str:
@@ -431,6 +434,16 @@ class CapabilityAccessRequest(BaseModel):
     purpose: str = Field(..., min_length=1)
     request_id: Optional[str] = None
 
+    @field_validator("request_id")
+    @classmethod
+    def _validate_request_id(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        if not cleaned or not _SAFE_REQUEST_ID_RE.match(cleaned):
+            raise ValueError("request_id must match ^[A-Za-z0-9_-]{1,64}$")
+        return cleaned
+
 
 class AccessContract(BaseModel):
     request_id: str = Field(default_factory=lambda: _new_id("req"))
@@ -453,6 +466,16 @@ class CapabilityRetrieveRequest(BaseModel):
     access_token: Optional[str] = None
     query_params: Dict[str, Any] = Field(default_factory=dict)
     trace_id: Optional[str] = None
+
+    @field_validator("request_id")
+    @classmethod
+    def _validate_retrieve_request_id(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        if not cleaned or not _SAFE_REQUEST_ID_RE.match(cleaned):
+            raise ValueError("request_id must match ^[A-Za-z0-9_-]{1,64}$")
+        return cleaned
     execution_id: Optional[str] = None
 
 
