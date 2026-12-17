@@ -29,10 +29,20 @@
 
 ---
 
-## 2. Verification Results
+## 2. Verification Results & Pre-PR Audit Evidence
 
 - **Focused Security & Concurrency Suite (`tests/test_phase23_tantra_policy_split_and_grant_integrity.py` + `tests/test_phase14_security_hardening.py`):** **10 passed, 0 failed** (`7.06s`).
 - **Complete `pytest` Regression Suite (no exclusions):** **1,221 passed, 8 skipped, 0 failed** (`732.59s` / `0:12:12`).
+- **Collection & Baseline Comparison vs. `origin/main` (`cc52516`) under Identical Sandbox Conditions:**
+  - `fix/tantra-policy-split-grant-integrity`: **1,229 collected** (`1,221 passed, 8 skipped`).
+  - `origin/main`: **1,225 collected** (`+4` new Phase 23 tests; `0` security or concurrency tests skipped).
+  - **Exact 8 Skipped Tests (identical on `origin/main` and this branch):**
+    - **7** in `tests/test_cicd_deployment_governance.py` (`4` at line `201`, `1` at `212`, `1` at `225`, `1` at `237`): `MSYS2 bash cannot initialize \BaseNamedObjects inside restricted sandbox`.
+    - **1** in `tests/test_production_verify_auth.py` (line `331`): `.env.dev not present`.
+- **Concurrent Independent-Instance Grant Integrity (Filesystem + PostgreSQL 17.6):**
+  - **Filesystem `ArtifactStore` (`O_CREAT | O_EXCL`, 2 independent `CapabilityRegistryService` instances, 8 concurrent workers):** **1** winner, **7** atomic `DuplicateAccessRequestError` rejections, cross-caller overwrite rejected, original grant preserved.
+  - **PostgreSQL 17.6 `SqlArtifactStore` (`artifact_records_pkey` unique constraint, 2 independent `CapabilityRegistryService` instances on `127.0.0.1:5433/masterdb_tantra_local`, 8 concurrent workers):** **1** winner, **7** atomic `DuplicateAccessRequestError` rejections, cross-caller overwrite rejected, original grant preserved.
+- **Policy Split & Fail-Closed Confirmation:** `masterdb.tantra.read@v1` is absent from `POLICY_OPERATION_MAP` and denied on all routes; `masterdb.tantra.access.request@v1` (`confirmed: False`) and `masterdb.tantra.retrieve@v1` (`confirmed: False`) remain fail-closed.
 - **Compile & Diff Hygiene:** `python -m compileall -q` and `git diff --check` passed (`exit 0`); `flake8` reported zero issues on `auth/sarathi_registry.py`, `services/sql_artifact_store.py`, `tests/test_phase23_tantra_policy_split_and_grant_integrity.py`, `tests/test_phase14_security_hardening.py`, and all newly added lines.
 
 ---
