@@ -1,46 +1,27 @@
-# MasterDB Final Deployment Readiness Report (Phase 13)
+# MasterDB Final Deployment Readiness Report (Phase 16 Update)
 
-**Repository:** `BHIV-Engineering-Exchange/bhiv-masterdb-ingestion-certification-service`  
-**Branch / PR:** `feat/vajra-sarathi-eddsa-auth` (`PR #23`, base `f9241b7`)  
-**Date:** 2026-12-16  
-**Overall Readiness:** **READY FOR PR #23 REVIEW, MERGE & STAGE 1 DUAL-STACK DEPLOYMENT** (pending Kavy's approval and Alay's Staging/Dev env secret provisioning)
-
----
-
-## 1. Verified Configuration Contract (Matched Against Code)
-
-| Setting | Code Location | Required Value / Format |
-| --- | --- | --- |
-| `ENVIRONMENT` | `auth/service.py` | `production` |
-| `JWT_ALGORITHM` | `auth/service.py` | `RS256,EdDSA` (Stage 1 Dual-Stack) |
-| `MASTERDB_DATABASE_URL` | `auth/sarathi_replay.py` | Shared PostgreSQL DSN (SQLite rejected in prod when Sarathi enabled) |
-| `AUTH_SARATHI_ENABLED` | `auth/service.py:187` | `true` |
-| `AUTH_SARATHI_ISSUER` | `auth/service.py:163` | `https://sarathi.bhiv.internal/authority` |
-| `AUTH_SARATHI_AUDIENCE` | `auth/service.py:166` | `masterdb` |
-| `AUTH_SARATHI_PINNED_KEYS` / `AUTH_SARATHI_PINNED_KEYS_PATH` | `auth/service.py:171,173` | Inline JSON `{"34c9360e7c217c451550d82a78a2321fbe219e4e8ca7abedbabd64428ec4b164":"-n20blueFa_FLURCtxozlATby0PqafpgQy7b4cR-V8I"}` (recommended inline because `/run/secrets/...` is not mounted in `docker-compose.yml`) |
-| `AUTH_SARATHI_CALLERS_JSON` / `AUTH_SARATHI_CALLERS_PATH` | `auth/sarathi_registry.py:60,62` | Inline JSON caller table (`bhiv.masterdb.e2e_client.test.v1` with `masterdb.read@v1` only for E2E) |
+**Date:** 2026-12-17
+**Open Pull Requests:**
+- **CI/CD Governance PR (`fix/cicd-deployment-governance` -> `main`):** Separates merge/build from manual `workflow_dispatch` production deployment, adds `environment: production` fail-closed approval gate, `concurrency` lock, and immutable-digest `scripts/vm_deploy_rollback.sh`.
+- **PR #24 (`fix/artifactstore-path-traversal` -> `main`, `d6e431f`):** `ArtifactStore` path containment & `request_id` validation hotfix (`OPEN`, `MERGEABLE`, `CLEAN`).
+- **PR #25 (`feat/vajra-sarathi-eddsa-auth` -> `main`, `877344c`):** Phase 14 hardening, normalized privileged role blocking (`FOREST_OFFICER`, `ADMIN`, mixed-case), `MASTERDB_ENV=production` VAJRA detection, and live Sarathi staging E2E (`18/18 PASSED`).
 
 ---
 
-## 2. Verification Summary
+## 1. Phase 16 Verification Evidence
 
-- **Live Sarathi v1.5 E2E (`https://sarathi.blackholeinfiverse.com`):** **13/13 checks PASSED** (12 live Sarathi EdDSA checks `T1a`–`T9` + 1 RS256 compatibility check `T10`), including `GET /production/health` (`200` → `401` replay), `GET /tantra/capabilities` (`200` → `401` same-instance & cross-instance replay), 8-thread concurrent PostgreSQL race (`[200, 401×7]`), `POST /vajra/permissions` policy mismatch (`403 DENY:POLICY_MISMATCH`, zero DB mutation), wrong audience (`403 ERR_TANTRA_AUDIENCE_NOT_ALLOWED`), `DENY` decision (no token), duplicate decision (`409 ERR_TANTRA_REPLAY`), expired token (`401`), and post-restart replay persistence (`401`).
-- **Complete Local Regression Suite (`pytest --tb=short -q`):** **1,148 passed, 1 skipped, 0 failed** (`343.41s`, 1 skip in `tests/test_production_verify_auth.py` when `.env.dev` is absent).
-- **GitHub CI & Branch Protection Status:** No GitHub Actions check runs exist on PR #23 (`statusCheckRollup: []`, `check-runs: 0`) because `.github/workflows/cicd.yml` triggers only on `push` to `main` and `workflow_dispatch` (no `pull_request` trigger). `GET /repos/.../branches/main/protection` returned `404 Not Found`.
-- **Policy Fail-Closed Verification (`auth/sarathi_registry.py`):** Confirmed `masterdb.read@v1` remains `confirmed: True` (`is_write: False`), and all 8 remaining policies (`masterdb.vajra.read@v1`, `masterdb.vajra.write@v1`, `masterdb.vajra.audit.read@v1`, `masterdb.vajra.audit.write@v1`, `masterdb.vajra.permissions.read@v1`, `masterdb.vajra.permissions.write@v1`, `masterdb.tantra.read@v1`, `masterdb.capabilities.read@v1`) remain `confirmed: False` and fail-closed.
+- **CI/CD & Rollback Simulation (`tests/test_cicd_deployment_governance.py`):** **9 passed, 0 failed** (workflow YAML & gate checks, 4 invalid/mutable image rejections, previous-digest capture, simulated health failure auto-rollback to exact previous digest, and manual rollback).
+- **RS256 Retirement Policy:** RS256 remains enabled for non-privileged consumers; retirement requires M1–M7 completion (consumer migration, written sign-offs, zero production RS256 traffic evidence, and Kavy's explicit approval) with no arbitrary date.
 
 ---
 
-## 3. Separated Governance & Approval Gates
+## 2. Recommended Merge Order & Remaining External Blockers
 
-1. **Implementation Approval (PR #23 Merge — Kavy):** Approves merging `feat/vajra-sarathi-eddsa-auth` into `main` (code, tests, and Phase 13 E2E/audit documentation; `masterdb.read@v1` only).
-2. **Policy Activation Approval (Kavy + Hemanth):** Separate explicit approval required before flipping any of the 8 `confirmed: False` policies in `POLICY_OPERATION_MAP` (`auth/sarathi_registry.py`) to `confirmed: True` and registering matching caller policies.
-3. **Production Deployment Approval (Kavy + Alay / DevOps):** Separate explicit approval required before deploying Stage 1 Dual-Stack (`JWT_ALGORITHM=RS256,EdDSA`, `AUTH_SARATHI_ENABLED=true`, inline `AUTH_SARATHI_PINNED_KEYS`, inline `AUTH_SARATHI_CALLERS_JSON`, shared PostgreSQL `MASTERDB_DATABASE_URL`) or scheduling Stage 2 RS256 retirement.
-
----
-
-## 4. Remaining External Dependencies
-
-1. **Alay / Prakash (DevOps):** Provision Staging/Dev env secrets per `MASTERDB_SARATHI_DEPLOYMENT_CHECKLIST.md` and schedule `SarathiReplayStore().purge_expired_jtis()`.
-2. **TANTRA Team:** Implement `tantra.decision.v1` + `X-Sarathi-*` request signing, register TANTRA Core/Execution callers with Hemanth, and pass single-use `EdDSA` tokens to MasterDB.
-3. **RS256 Token Blocker (for Kavya):** No authorized RSA signing-key custodian or RS256 token issuance procedure exists in Sarathi v1.5; RS256 remains Stage 1 legacy-compatible only.
+1. **Repo Admin (Kavy):** Create GitHub `production` Environment with **Required Reviewers** (`gh api .../environments` currently reports `0` environments).
+2. **Merge Order (after explicit review & merge approval):**
+   1. Merge `fix/cicd-deployment-governance` into `main` first (disables legacy auto-deploy on `push` to `main`).
+   2. Merge PR #24 (`fix/artifactstore-path-traversal`).
+   3. Synchronize PR #25 (`feat/vajra-sarathi-eddsa-auth`) against `main`, re-run full regression, and merge PR #25.
+3. **Alay (DevOps):** Provide production VM NTP synchronization evidence (`timedatectl` / `chronyc`) and verify production `.env` against [MASTERDB_PRODUCTION_CONFIGURATION_CHECKLIST.md](MASTERDB_PRODUCTION_CONFIGURATION_CHECKLIST.md).
+4. **Hemanth (Sarathi):** Confirm audit correlation logs for the `18/18` staging verification run (`SARATHI_AUDIT_CORRELATION_REPORT.md` on PR #25).
+5. **Production Deployment:** Explicitly **NOT authorized** until the above blockers are cleared and `workflow_dispatch` is approved via the `production` Environment gate.
