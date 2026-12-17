@@ -10,7 +10,7 @@ remains ValidationService / CertificationService's job); it is the system of
 record for *where a package sits* in its lifecycle and *why* it moved there.
 """
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Dict, List, Optional
 
@@ -45,6 +45,7 @@ class PackageRegistryService:
         # artifacts.
         self.store = ArtifactStore(reports_dir=store_dir)
         self.report_service = report_service
+        self._last_created_at: Optional[datetime] = None
 
     def get_by_dataset_id(self, dataset_id: str) -> KnowledgePackage:
         for pkg in self.list_all():
@@ -90,6 +91,12 @@ class PackageRegistryService:
                 language=language,
                 owner=owner,
             )
+        now_dt = datetime.now(timezone.utc)
+        if self._last_created_at is not None and now_dt <= self._last_created_at:
+            now_dt = self._last_created_at + timedelta(microseconds=1)
+        self._last_created_at = now_dt
+        package.created_at = now_dt.isoformat()
+
         transition = PackageTransition(
             from_status=None,
             to_status=PackageStatus.REGISTERED,
@@ -129,6 +136,12 @@ class PackageRegistryService:
                     )
             except KeyError:
                 pass
+        now_dt = datetime.now(timezone.utc)
+        if self._last_created_at is not None and now_dt <= self._last_created_at:
+            now_dt = self._last_created_at + timedelta(microseconds=1)
+        self._last_created_at = now_dt
+        package.created_at = now_dt.isoformat()
+
         transition = PackageTransition(
             from_status=current_status,
             to_status=to_status,
