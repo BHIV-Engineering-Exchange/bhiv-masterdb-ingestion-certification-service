@@ -32,3 +32,9 @@ Every independent `/sarathi/enforce` request used a fresh `trace_id` and `X-Sara
 | `T11a` | `2026-12-17T06:20:42Z` | `N/A` | `N/A` | `rs256-jti-ff0bd6a4896148efb06b4b10a16e0834` | `N/A (local RS256)` | `GET /tantra/capabilities (:8000)` -> `200` | `200` | `200` | **PASS** |
 | `T11b-1` | `2026-12-17T06:20:42Z` | `N/A` | `N/A` | `rs256-jti-9f60c86f5b9e4553a52fce44d1aa8377` | `N/A (local RS256)` | `GET /tantra/capabilities (:8000)` -> `401` | `401` | `401 privileged role rejected (FOREST_OFFICER)` | **PASS** |
 | `T11b-2` | `2026-12-17T06:20:43Z` | `N/A` | `N/A` | `rs256-jti-4d1ce61a68d64c3891bc68c48c9ce56c` | `N/A (local RS256)` | `GET /tantra/capabilities (:8000)` -> `401` | `401` | `401 privileged role rejected (Admin)` | **PASS** |
+
+---
+
+## Earlier Diagnostic Run (`2026-12-17T06:10:53Z` – `06:14:xxZ`, `14/18 PASSED`)
+
+The earlier run (`task-873.log`) issued 10 Sarathi `/sarathi/enforce` calls and was repeated because `AUTH_SARATHI_CALLERS_JSON` in the test harness omitted `"allowed_operations": ["masterdb:read"]`, causing `T1a`, `T2a`, `T3`, and `T9` to fail with `403 DENY:SARATHI_POLICY_DENIED`. See [SARATHI_EARLIER_RUN_INVESTIGATION_REPORT.md](SARATHI_EARLIER_RUN_INVESTIGATION_REPORT.md) for the full 10-call correlation table (`84bfc1cc...`, `503ee779...`, `f60989e4...`, `32efcfda...`, `3ec1a0ae...`, `77f47bb6...`, `eb78ccb7...`, `078e3c8c...`, `559fc2fb...`).
