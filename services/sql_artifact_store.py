@@ -39,6 +39,7 @@ from sqlalchemy import (
     delete as sql_delete,
     select,
 )
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
 
 
@@ -113,6 +114,21 @@ class SqlArtifactStore:
                 )
             session.commit()
         return value
+
+    def create_if_absent(self, key: str, value: Dict[str, Any]) -> bool:
+        """Atomically insert a record only if (store_name, key) does not already exist."""
+        payload = json.dumps(value)
+        now = datetime.now(timezone.utc)
+        with Session(self._engine) as session:
+            session.add(
+                ArtifactRecord(store_name=self.store_name, key=key, value_json=payload, updated_at=now)
+            )
+            try:
+                session.commit()
+                return True
+            except IntegrityError:
+                session.rollback()
+                return False
 
     def load(self, key: str) -> Optional[Dict[str, Any]]:
         with Session(self._engine) as session:

@@ -22,7 +22,10 @@ POLICY_OPERATION_MAP: Dict[str, Dict[str, object]] = {
     "masterdb.vajra.permissions.write@v1": {
         "operation": "vajra:permissions:write", "is_write": True, "confirmed": False
     },
-    "masterdb.tantra.read@v1": {"operation": "tantra:read", "is_write": False, "confirmed": False},
+    "masterdb.tantra.access.request@v1": {
+        "operation": "tantra:access:request", "is_write": True, "confirmed": False
+    },
+    "masterdb.tantra.retrieve@v1": {"operation": "tantra:retrieve", "is_write": False, "confirmed": False},
     "masterdb.capabilities.read@v1": {"operation": "capabilities:read", "is_write": False, "confirmed": False},
     "masterdb.read@v1": {"operation": "masterdb:read", "is_write": False, "confirmed": True},
 }

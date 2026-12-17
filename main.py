@@ -49,6 +49,7 @@ from services.capability_registry_service import (
     CapabilityNotFoundError,
     CapabilityRegistryService,
     CapabilityVersionConflictError,
+    DuplicateAccessRequestError,
 )
 from geo_quest_candidate.service import (
     CandidateNotFoundError,
@@ -2817,6 +2818,8 @@ def request_capability_access(
         raise HTTPException(status_code=403, detail=str(exc)) from exc
     except VanaUnavailableError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except DuplicateAccessRequestError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -2847,6 +2850,8 @@ def retrieve_capability_data(
         raise HTTPException(status_code=403, detail=str(exc)) from exc
     except VanaUnavailableError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except DuplicateAccessRequestError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -3245,6 +3250,8 @@ def ingest_firms_active_fires(identity: AuthIdentity = Depends(require_admin_ope
         return result
     except FIRMSConfigurationError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except DuplicateAccessRequestError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except FIRMSUpstreamError as exc:
@@ -3286,6 +3293,8 @@ def ingest_tomtom_traffic(
         return result
     except TomTomConfigurationError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except DuplicateAccessRequestError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except TomTomUpstreamError as exc:
@@ -3340,6 +3349,8 @@ def ingest_wind_forecast(
         weather_source_state[source_id]["last_fetch_status"] = "UNAVAILABLE"
         source_registry_service.mark_fetch_status(source_id, "UNAVAILABLE", {"last_error": str(exc)[:200]})
         raise HTTPException(status_code=502, detail="Wind forecast ingestion is currently unavailable") from None
+    except DuplicateAccessRequestError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except RuntimeError as exc:
@@ -3386,6 +3397,8 @@ def ingest_open_meteo_current(
         weather_source_state[source_id]["last_fetch_status"] = "UNAVAILABLE"
         source_registry_service.mark_fetch_status(source_id, "UNAVAILABLE", {"last_error": str(exc)[:200]})
         raise HTTPException(status_code=502, detail="Open-Meteo current-weather ingestion failed") from None
+    except DuplicateAccessRequestError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except RuntimeError as exc:

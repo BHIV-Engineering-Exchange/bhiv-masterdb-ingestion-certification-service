@@ -1,5 +1,6 @@
 from datetime import datetime, timezone
 import json
+import os
 from pathlib import Path
 import re
 from typing import Any, Dict, List, Optional
@@ -67,6 +68,19 @@ class ArtifactStore:
         with path.open("w", encoding="utf-8") as handle:
             json.dump(report, handle, indent=4)
         return report
+
+    def create_if_absent(self, dataset_id: str, report: Dict[str, Any]) -> bool:
+        """Atomically create a new artifact only if it does not already exist."""
+        path = self.report_path(dataset_id)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        payload = json.dumps(report, indent=4)
+        try:
+            fd = os.open(str(path), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        except FileExistsError:
+            return False
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(payload)
+        return True
 
     def load(self, dataset_id: str) -> Optional[Dict[str, Any]]:
         path = self.report_path(dataset_id)

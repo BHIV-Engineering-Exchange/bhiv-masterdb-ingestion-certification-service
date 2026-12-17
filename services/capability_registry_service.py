@@ -11,6 +11,7 @@ import math
 import os
 from pathlib import Path
 import re
+import threading
 import uuid
 from datetime import datetime, timedelta, timezone
 from fastapi import HTTPException
@@ -63,6 +64,10 @@ class CapabilityVersionConflictError(ValueError):
     """Raised when a capability ID/version pair is already registered."""
 
 
+class DuplicateAccessRequestError(ValueError):
+    """Raised when an access request_id has already been used."""
+
+
 class CapabilityRegistryService:
     def __init__(
         self,
@@ -84,6 +89,7 @@ class CapabilityRegistryService:
         self.vana_client = vana_client or VanaClient()
         self.grant_store = grant_store or ArtifactStore(reports_dir=os.path.join(store_dir, "access_grants"))
         self.sql_store = sql_store
+        self._access_lock = threading.Lock()
         self.actor_application_entitlements: Dict[str, List[str]] = (
             {
                 k.strip().lower(): [x.strip().lower() for x in v if isinstance(x, str)]
@@ -788,7 +794,7 @@ class CapabilityRegistryService:
             required_purpose=capability.required_purpose,
             supported_access_methods=capability.supported_access_methods,
             authorization_requirements=capability.authorization_requirements,
-            access_endpoint=f"/capabilities/{capability.capability_id}/retrieve",
+            access_endpoint=f"/tantra/capabilities/{capability.capability_id}/retrieve",
             provenance_reference={
                 "masterdb_lineage": provenance_info.get("masterdb_lineage"),
                 "mdu_provenance": provenance_info.get("mdu_provenance"),
@@ -1022,24 +1028,56 @@ class CapabilityRegistryService:
             expires_at=expires_at,
         )
 
-        self._access_contracts[access_contract.request_id] = access_contract
-        self._access_contracts[access_contract.access_token] = access_contract
-        self._access_contract_actors[access_contract.access_token] = actor
-        self._access_contract_actors[access_contract.request_id] = actor
+        grant_record = {
+            "contract": access_contract.model_dump(mode="json"),
+            "actor": actor,
+            "revoked": False,
+            "created_at": datetime.now(timezone.utc).isoformat(),
+        }
 
-        # Persist to durable grant store
-        if self.grant_store is not None:
-            try:
-                grant_record = {
-                    "contract": access_contract.model_dump(mode="json"),
-                    "actor": actor,
-                    "revoked": False,
-                    "created_at": datetime.now(timezone.utc).isoformat(),
-                }
-                self.grant_store.save(access_contract.access_token, grant_record)
-                self.grant_store.save(access_contract.request_id, grant_record)
-            except Exception as exc:
-                logger.warning("Failed to persist access contract to grant store: %s", exc)
+        with self._access_lock:
+            if access_contract.request_id in self._access_contracts:
+                reason = f"Access request_id '{req_id}' already exists."
+                self._emit_audit(
+                    request_id=req_id,
+                    actor=actor,
+                    application_id=request_data.application_id,
+                    capability_id=capability.capability_id,
+                    action="ACCESS_REQUEST",
+                    result="DENIED",
+                    reason=reason,
+                )
+                raise DuplicateAccessRequestError(reason)
+
+            # Persist atomically to durable grant store BEFORE updating in-memory state
+            if self.grant_store is not None:
+                if hasattr(self.grant_store, "create_if_absent"):
+                    created = self.grant_store.create_if_absent(access_contract.request_id, grant_record)
+                else:
+                    created = self.grant_store.load(access_contract.request_id) is None
+                    if created:
+                        self.grant_store.save(access_contract.request_id, grant_record)
+                if not created:
+                    reason = f"Access request_id '{req_id}' already exists."
+                    self._emit_audit(
+                        request_id=req_id,
+                        actor=actor,
+                        application_id=request_data.application_id,
+                        capability_id=capability.capability_id,
+                        action="ACCESS_REQUEST",
+                        result="DENIED",
+                        reason=reason,
+                    )
+                    raise DuplicateAccessRequestError(reason)
+                try:
+                    self.grant_store.save(access_contract.access_token, grant_record)
+                except Exception as exc:
+                    logger.warning("Failed to persist access token to grant store: %s", exc)
+
+            self._access_contracts[access_contract.request_id] = access_contract
+            self._access_contracts[access_contract.access_token] = access_contract
+            self._access_contract_actors[access_contract.access_token] = actor
+            self._access_contract_actors[access_contract.request_id] = actor
 
         self._emit_audit(
             request_id=req_id,
