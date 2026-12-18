@@ -79,9 +79,11 @@ def test_all_eight_outstanding_policies_remain_unconfirmed():
         "masterdb.vajra.audit.write@v1",
         "masterdb.vajra.permissions.read@v1",
         "masterdb.vajra.permissions.write@v1",
-        "masterdb.tantra.read@v1",
+        "masterdb.tantra.access.request@v1",
+        "masterdb.tantra.retrieve@v1",
         "masterdb.capabilities.read@v1",
     }
+    assert "masterdb.tantra.read@v1" not in POLICY_OPERATION_MAP
     for pol in expected_unconfirmed:
         assert POLICY_OPERATION_MAP[pol]["confirmed"] is False
     assert POLICY_OPERATION_MAP["masterdb.read@v1"]["confirmed"] is True
