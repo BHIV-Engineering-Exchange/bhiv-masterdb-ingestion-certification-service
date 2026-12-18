@@ -68,6 +68,10 @@ class DuplicateAccessRequestError(ValueError):
     """Raised when an access request_id has already been used."""
 
 
+class GrantPersistenceError(RuntimeError):
+    """Raised when durable grant persistence fails or is non-atomic."""
+
+
 class CapabilityRegistryService:
     def __init__(
         self,
@@ -1051,12 +1055,27 @@ class CapabilityRegistryService:
 
             # Persist atomically to durable grant store BEFORE updating in-memory state
             if self.grant_store is not None:
-                if hasattr(self.grant_store, "create_if_absent"):
-                    created = self.grant_store.create_if_absent(access_contract.request_id, grant_record)
-                else:
-                    created = self.grant_store.load(access_contract.request_id) is None
-                    if created:
-                        self.grant_store.save(access_contract.request_id, grant_record)
+                create_fn = getattr(self.grant_store, "create_if_absent", None)
+                if not callable(create_fn):
+                    raise GrantPersistenceError(
+                        "Configured grant_store does not support atomic create_if_absent persistence."
+                    )
+                try:
+                    created = create_fn(access_contract.request_id, grant_record)
+                except DuplicateAccessRequestError:
+                    raise
+                except Exception as exc:
+                    reason = f"Failed to persist access grant: {exc}"
+                    self._emit_audit(
+                        request_id=req_id,
+                        actor=actor,
+                        application_id=request_data.application_id,
+                        capability_id=capability.capability_id,
+                        action="ACCESS_REQUEST",
+                        result="DENIED",
+                        reason=reason,
+                    )
+                    raise GrantPersistenceError(reason) from exc
                 if not created:
                     reason = f"Access request_id '{req_id}' already exists."
                     self._emit_audit(
@@ -1072,7 +1091,23 @@ class CapabilityRegistryService:
                 try:
                     self.grant_store.save(access_contract.access_token, grant_record)
                 except Exception as exc:
-                    logger.warning("Failed to persist access token to grant store: %s", exc)
+                    try:
+                        delete_fn = getattr(self.grant_store, "delete", None)
+                        if callable(delete_fn):
+                            delete_fn(access_contract.request_id)
+                    except Exception:
+                        logger.warning("Failed to roll back grant request_id '%s' after token save failure", req_id)
+                    reason = f"Failed to persist access token to grant store: {exc}"
+                    self._emit_audit(
+                        request_id=req_id,
+                        actor=actor,
+                        application_id=request_data.application_id,
+                        capability_id=capability.capability_id,
+                        action="ACCESS_REQUEST",
+                        result="DENIED",
+                        reason=reason,
+                    )
+                    raise GrantPersistenceError(reason) from exc
 
             self._access_contracts[access_contract.request_id] = access_contract
             self._access_contracts[access_contract.access_token] = access_contract

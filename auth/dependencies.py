@@ -40,9 +40,7 @@ _SARATHI_ROUTE_BINDINGS: Tuple[Tuple[str, str, Tuple[str, ...]], ...] = (
 def _match_sarathi_route_policies(method: str, path: str) -> Optional[Tuple[str, ...]]:
     m = (method or "GET").upper()
     p = path or "/"
-    if m == "POST" and (
-        p.startswith("/tantra/capabilities/") or p.startswith("/capabilities/")
-    ) and p.endswith("/retrieve"):
+    if m == "POST" and p.startswith("/tantra/capabilities/") and p.endswith("/retrieve"):
         return ("masterdb.tantra.retrieve@v1",)
     for rule_method, prefix, policies in _SARATHI_ROUTE_BINDINGS:
         if m != rule_method:
@@ -119,9 +117,11 @@ def _enforce_sarathi_service_policy(request: Optional[Request], identity: AuthId
         "/access/request",
         "/capabilities/access/request",
     )
-    is_retrieve_read = method.upper() == "POST" and (
-        path.startswith("/tantra/capabilities/") or path.startswith("/capabilities/")
-    ) and path.endswith("/retrieve")
+    is_retrieve_read = (
+        method.upper() == "POST"
+        and path.startswith("/tantra/capabilities/")
+        and path.endswith("/retrieve")
+    )
     is_write = bool(meta.get("is_write", False)) or is_grant_create or (
         method.upper() in ("POST", "PUT", "PATCH", "DELETE") and not is_retrieve_read
     )

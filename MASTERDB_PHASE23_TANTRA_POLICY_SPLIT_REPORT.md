@@ -2,7 +2,7 @@
 
 **Date:** 2026-12-17  
 **Branch:** `fix/tantra-policy-split-grant-integrity` (branched from `origin/main` @ `cc5251632405370d48222705a15e3dd26a6d7b82`; kept separate from PR #27)  
-**Push / PR Status:** Held locally pending Kavy's authorization (`git push` and PR creation NOT executed).
+**PR Status:** [PR #28](https://github.com/BHIV-Engineering-Exchange/bhiv-masterdb-ingestion-certification-service/pull/28) (`OPEN`, `MERGEABLE`; Phase 26 remediation prepared locally pending Kavy's renewed push authorization).
 
 ---
 
@@ -13,7 +13,7 @@
    - Added `masterdb.tantra.access.request@v1` (`operation="tantra:access:request"`, `is_write=True`, `confirmed=False`).
    - Added `masterdb.tantra.retrieve@v1` (`operation="tantra:retrieve"`, `is_write=False`, `confirmed=False`).
    - Mapped `POST /tantra/access/request`, `POST /access/request`, and `POST /capabilities/access/request` exclusively to `masterdb.tantra.access.request@v1`.
-   - Mapped `POST /tantra/capabilities/{id}/retrieve` and `POST /capabilities/{id}/retrieve` exclusively to `masterdb.tantra.retrieve@v1`.
+   - Mapped `POST /tantra/capabilities/{id}/retrieve` exclusively to `masterdb.tantra.retrieve@v1` (non-TANTRA `POST /capabilities/{id}/retrieve` alias removed per Hemanth's Phase 26 review and returns `403 DENY:ROUTE_NOT_PERMITTED_FOR_SERVICE`).
    - Preserved `masterdb.read@v1` on `GET /production/health` and `GET /tantra/capabilities`.
    - Kept `GET /access/{request_id}` and `DELETE /access/{request_id}` unmapped (`403 DENY:ROUTE_NOT_PERMITTED_FOR_SERVICE`) for Sarathi callers.
    - Preserved RS256 backward compatibility and write-decision replay protection on grant creation.

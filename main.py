@@ -50,6 +50,7 @@ from services.capability_registry_service import (
     CapabilityRegistryService,
     CapabilityVersionConflictError,
     DuplicateAccessRequestError,
+    GrantPersistenceError,
 )
 from geo_quest_candidate.service import (
     CandidateNotFoundError,
@@ -676,6 +677,24 @@ def _sql_store(subdir: str):
     if not _DATABASE_URL:
         return None
     return SqlArtifactStore(_DATABASE_URL, store_name=subdir)
+
+
+_access_grants_sql_store = _sql_store("access_grants")
+if _access_grants_sql_store is not None:
+    if _IS_PRODUCTION:
+        _access_grants_sql_store.ping()
+    capability_registry_service.grant_store = _access_grants_sql_store
+elif _IS_PRODUCTION:
+    _persist_grant_dir = _persist_path("access_grants")
+    if not _persist_grant_dir:
+        raise RuntimeError(
+            "Production requires durable grant storage (MASTERDB_DATABASE_URL or MASTERDB_STORAGE_DIR)."
+        )
+    _fs_grant_store = ArtifactStore(reports_dir=_persist_grant_dir)
+    _fs_grant_store.ping()
+    capability_registry_service.grant_store = _fs_grant_store
+elif _STORAGE_ROOT:
+    capability_registry_service.grant_store = ArtifactStore(reports_dir=_persist_path("access_grants"))
 
 
 _vajra_db_url = resolve_vajra_database_url(
@@ -2394,6 +2413,20 @@ def ready() -> JSONResponse:
         checks["vajra_db"] = f"error: {exc}"
         ok = False
 
+    grant_store = getattr(capability_registry_service, "grant_store", None)
+    if grant_store is None:
+        if is_production:
+            checks["grant_store"] = "error: grant_store is not initialized in production mode"
+            ok = False
+    else:
+        try:
+            if hasattr(grant_store, "ping"):
+                grant_store.ping()
+            checks["grant_store"] = "ok"
+        except Exception as exc:  # noqa: BLE001
+            checks["grant_store"] = f"error: {exc}"
+            ok = False
+
     status_code = 200 if ok else 503
     return JSONResponse(status_code=status_code, content={"status": "ok" if ok else "degraded", "checks": checks})
 
@@ -2816,7 +2849,7 @@ def request_capability_access(
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except (CapabilityAccessDeniedError, VanaGovernanceDeniedError) as exc:
         raise HTTPException(status_code=403, detail=str(exc)) from exc
-    except VanaUnavailableError as exc:
+    except (VanaUnavailableError, GrantPersistenceError) as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     except DuplicateAccessRequestError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
@@ -2850,8 +2883,6 @@ def retrieve_capability_data(
         raise HTTPException(status_code=403, detail=str(exc)) from exc
     except VanaUnavailableError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
-    except DuplicateAccessRequestError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -3250,8 +3281,6 @@ def ingest_firms_active_fires(identity: AuthIdentity = Depends(require_admin_ope
         return result
     except FIRMSConfigurationError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
-    except DuplicateAccessRequestError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except FIRMSUpstreamError as exc:
@@ -3293,8 +3322,6 @@ def ingest_tomtom_traffic(
         return result
     except TomTomConfigurationError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
-    except DuplicateAccessRequestError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except TomTomUpstreamError as exc:
@@ -3349,8 +3376,6 @@ def ingest_wind_forecast(
         weather_source_state[source_id]["last_fetch_status"] = "UNAVAILABLE"
         source_registry_service.mark_fetch_status(source_id, "UNAVAILABLE", {"last_error": str(exc)[:200]})
         raise HTTPException(status_code=502, detail="Wind forecast ingestion is currently unavailable") from None
-    except DuplicateAccessRequestError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except RuntimeError as exc:
@@ -3397,8 +3422,6 @@ def ingest_open_meteo_current(
         weather_source_state[source_id]["last_fetch_status"] = "UNAVAILABLE"
         source_registry_service.mark_fetch_status(source_id, "UNAVAILABLE", {"last_error": str(exc)[:200]})
         raise HTTPException(status_code=502, detail="Open-Meteo current-weather ingestion failed") from None
-    except DuplicateAccessRequestError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except RuntimeError as exc:
