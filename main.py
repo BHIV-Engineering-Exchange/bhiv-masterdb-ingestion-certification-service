@@ -685,14 +685,10 @@ if _access_grants_sql_store is not None:
         _access_grants_sql_store.ping()
     capability_registry_service.grant_store = _access_grants_sql_store
 elif _IS_PRODUCTION:
-    _persist_grant_dir = _persist_path("access_grants")
-    if not _persist_grant_dir:
-        raise RuntimeError(
-            "Production requires durable grant storage (MASTERDB_DATABASE_URL or MASTERDB_STORAGE_DIR)."
-        )
-    _fs_grant_store = ArtifactStore(reports_dir=_persist_grant_dir)
-    _fs_grant_store.ping()
-    capability_registry_service.grant_store = _fs_grant_store
+    raise RuntimeError(
+        "Production requires MASTERDB_DATABASE_URL for durable SQL access-grant storage; "
+        "filesystem fallback is not permitted in production."
+    )
 elif _STORAGE_ROOT:
     capability_registry_service.grant_store = ArtifactStore(reports_dir=_persist_path("access_grants"))
 

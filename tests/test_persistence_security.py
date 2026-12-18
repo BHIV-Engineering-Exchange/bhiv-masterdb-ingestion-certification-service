@@ -170,9 +170,8 @@ def test_production_startup_succeeds_with_persistent_storage_dir(monkeypatch, tm
     monkeypatch.setenv("MASTERDB_STORAGE_DIR", str(tmp_path))
 
     try:
-        importlib.reload(main)
-        assert main.bcaes_registry_service.artifact_store is not None
-        assert isinstance(main.bcaes_registry_service.artifact_store, ArtifactStore)
+        with pytest.raises(RuntimeError, match="MASTERDB_DATABASE_URL"):
+            importlib.reload(main)
     finally:
         monkeypatch.delenv("ENVIRONMENT", raising=False)
         monkeypatch.delenv("AUTH_JWT_SECRET", raising=False)

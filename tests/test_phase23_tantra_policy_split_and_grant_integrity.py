@@ -497,6 +497,7 @@ def test_non_atomic_store_rejected_and_token_save_failure_rolls_back_503(monkeyp
 def test_production_startup_refuses_missing_or_unavailable_grant_store_and_ready_check(monkeypatch):
     import subprocess
     import sys
+    import tempfile
 
     # 1) Production with missing durable storage env vars must refuse startup
     env_missing = os.environ.copy()
@@ -513,7 +514,20 @@ def test_production_startup_refuses_missing_or_unavailable_grant_store_and_ready
     )
     assert res_missing.returncode != 0
 
-    # 2) Production with unreachable PostgreSQL URL must refuse startup EVEN if MASTERDB_STORAGE_DIR is set (no FS fallback)
+    # 1b) Production with MASTERDB_DATABASE_URL absent BUT MASTERDB_STORAGE_DIR configured must also refuse startup
+    with tempfile.TemporaryDirectory(prefix="p26_prod_nofs_") as prod_fs_dir:
+        env_fs_only = env_missing.copy()
+        env_fs_only["MASTERDB_STORAGE_DIR"] = prod_fs_dir
+        res_fs_only = subprocess.run(
+            [sys.executable, "-c", "import main"],
+            env=env_fs_only,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        assert res_fs_only.returncode != 0
+
+    # 2) Production with unreachable PostgreSQL URL or invalid credentials must refuse startup (no FS fallback)
     env_bad_pg = env_missing.copy()
     env_bad_pg["MASTERDB_DATABASE_URL"] = "postgresql+psycopg2://postgres@127.0.0.1:59999/nonexistent"
     env_bad_pg["MASTERDB_STORAGE_DIR"] = os.path.join(os.path.dirname(__file__), ".tmp_no_fallback")
@@ -526,8 +540,18 @@ def test_production_startup_refuses_missing_or_unavailable_grant_store_and_ready
     )
     assert res_bad_pg.returncode != 0
 
+    env_bad_creds = env_bad_pg.copy()
+    env_bad_creds["MASTERDB_DATABASE_URL"] = "postgresql+psycopg2://invalid_user:wrong_pass@127.0.0.1:5433/masterdb_tantra_local"
+    res_bad_creds = subprocess.run(
+        [sys.executable, "-c", "import main"],
+        env=env_bad_creds,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert res_bad_creds.returncode != 0
+
     # 3) Non-production with permitted MASTERDB_STORAGE_DIR succeeds with ArtifactStore
-    import tempfile
     with tempfile.TemporaryDirectory(prefix="p26_dev_fs_") as tmp_dir:
         env_dev = os.environ.copy()
         env_dev["ENVIRONMENT"] = "development"
