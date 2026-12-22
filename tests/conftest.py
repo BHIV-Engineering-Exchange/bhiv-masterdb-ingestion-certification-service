@@ -173,6 +173,10 @@ def _reset_capability_registry(tmp_path):
     main.knowledge_object_service = kobj_service
     main.retrieval_readiness_service = ret_readiness
     main.tantra_interface_service = tantra_service
+    main.candidate_staging_service = main.CandidateStagingService(
+        store_dir=str(sub_dir / "test_candidate_staging_store"),
+        audit_emitter=main.production_audit_emitter,
+    )
     main.auth_service = main.AuthService()
     main.geospatial_connector.source_registry = src_registry
     main.geospatial_connector.package_registry = pkg_registry

@@ -10,6 +10,7 @@ __pycache__/
 registry_store/
 capability_store/
 geo_quest_candidate_store/
+candidate_staging_store/
 upload_store/
 knowledge_objects/
 retrieval_evidence/

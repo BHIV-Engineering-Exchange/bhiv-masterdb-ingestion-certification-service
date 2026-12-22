@@ -63,6 +63,17 @@ from geo_quest_candidate.masterdb_import import (
     CandidateUseDeniedError,
     GeospatialExportCandidateService,
 )
+from services.candidate_staging_service import (
+    AuthorizationStatus as CandidateAuthorizationStatus,
+    CandidateStageAlreadyExistsError,
+    CandidateStageNotFoundError,
+    CandidateStageRequest,
+    CandidateStageValidationError,
+    CandidateStagingService,
+    StagedCandidateListResponse,
+    StagedCandidateRecord,
+    StorageStatus as CandidateStorageStatus,
+)
 from services.source_registry_service import (
     SourceRegistryService,
     SourceNotFoundError,
@@ -234,7 +245,8 @@ from services import backup_service
 from services import startup_config
 from auth.constants import ADMIN_ROLE
 
-from auth.models import AuthIdentity, TokenRequest, TokenResponse, ADMIN_ROLES, OPERATOR_ROLES
+from auth.models import AuthIdentity, TokenRequest, TokenResponse, ADMIN_ROLES, OPERATOR_ROLES, find_privileged_roles
+from services.vajra.schema import is_production_env
 from auth.dependencies import get_identity, require_admin_operator, require_capabilities_read, require_scope
     
 from auth.service import AuthService, AuthTokenError, log_security_decision
@@ -1033,6 +1045,11 @@ gev_geospatial_candidate_service = GeospatialExportCandidateService(
     capability_registry=capability_registry_service,
     dataset_registry=package_registry_service,
     mdu_contracts=mdu_contract_adapter,
+)
+candidate_staging_service = CandidateStagingService(
+    store_dir=_persist_path("candidate_staging") or "candidate_staging_store",
+    store=_sql_store("staged_candidates"),
+    audit_emitter=production_audit_emitter,
 )
 
 
@@ -3053,6 +3070,99 @@ def retrieve_gev_geospatial_candidate(
     except CandidateNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except CandidateRegistrationError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+# ---------------------------------------------------------------------------
+# Metadata-Only Candidate Staging (Non-Canonical, Non-Discoverable)
+# ---------------------------------------------------------------------------
+
+
+def require_candidate_staging_authority(
+    request: Request,
+    identity: AuthIdentity = Depends(get_identity),
+) -> AuthIdentity:
+    """Fail-closed authorization dependency for metadata-only candidate staging."""
+    active_auth = globals().get("auth_service")
+    if active_auth is None:
+        raise HTTPException(
+            status_code=503,
+            detail="DENY:SECURITY_CONFIG_MISSING: AuthService is unavailable.",
+        )
+    if is_production_env():
+        has_rs256_key = bool(getattr(active_auth, "_public_key_pem", None))
+        has_eddsa_key = bool(
+            getattr(active_auth, "_sarathi_enabled", False)
+            and getattr(active_auth, "_sarathi_pinned_keys", None)
+        )
+        if (not has_rs256_key and not has_eddsa_key) or "HS256" in getattr(active_auth, "_configured_algs", set()):
+            raise HTTPException(
+                status_code=503,
+                detail="DENY:SECURITY_CONFIG_MISSING: Authoritative asymmetric verification key is required in production.",
+            )
+    if not find_privileged_roles(identity.roles):
+        log_security_decision(
+            logger=logger,
+            outcome="DENY",
+            reason_code="DENY:INSUFFICIENT_ROLE",
+            policy_reference=request.url.path,
+            actor_reference=identity.actor,
+            correlation_id=getattr(request.state, "request_id", None),
+        )
+        raise HTTPException(status_code=403, detail="DENY:INSUFFICIENT_ROLE")
+    return identity
+
+
+@app.post("/candidates/stage", response_model=StagedCandidateRecord, status_code=201, tags=["candidate-staging"])
+def stage_dataset_candidate(
+    request_data: CandidateStageRequest,
+    identity: AuthIdentity = Depends(require_candidate_staging_authority),
+) -> StagedCandidateRecord:
+    """Stage dataset candidate metadata while external storage is pending.
+
+    Never promotes to canonical registry, capability catalog, discovery, certification, or target DBs.
+    """
+    try:
+        return candidate_staging_service.stage_candidate(
+            request=request_data,
+            actor=identity.actor,
+            actor_roles=identity.roles,
+        )
+    except CandidateStageAlreadyExistsError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except CandidateStageValidationError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@app.get("/candidates/staged", response_model=StagedCandidateListResponse, tags=["candidate-staging"])
+def list_staged_candidates(
+    storage_status: Optional[CandidateStorageStatus] = Query(default=None),
+    authorization_status: Optional[CandidateAuthorizationStatus] = Query(default=None),
+    identity: AuthIdentity = Depends(require_candidate_staging_authority),
+) -> StagedCandidateListResponse:
+    """List staged candidates (admin/operator only; excluded from public discovery)."""
+    try:
+        return candidate_staging_service.list_candidates(
+            storage_status=storage_status,
+            authorization_status=authorization_status,
+        )
+    except CandidateStageValidationError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@app.get("/candidates/staged/{candidate_id}", response_model=StagedCandidateRecord, tags=["candidate-staging"])
+def get_staged_candidate(
+    candidate_id: str,
+    identity: AuthIdentity = Depends(require_candidate_staging_authority),
+) -> StagedCandidateRecord:
+    """Inspect a staged candidate record (admin/operator only; excluded from public discovery)."""
+    try:
+        return candidate_staging_service.get_candidate(candidate_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except CandidateStageNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except CandidateStageValidationError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
