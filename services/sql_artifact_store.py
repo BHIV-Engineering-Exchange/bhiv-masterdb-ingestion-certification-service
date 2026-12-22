@@ -26,7 +26,9 @@ dependencies to try. Point `DATABASE_URL` or `MASTERDB_DATABASE_URL` at a real P
 connection string (`postgresql://...`) for actual production use — this
 class doesn't change; SQLAlchemy's dialect handling does.
 """
+import hashlib
 import json
+import time
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
@@ -38,8 +40,9 @@ from sqlalchemy import (
     create_engine,
     delete as sql_delete,
     select,
+    text,
 )
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
 
 
@@ -160,6 +163,108 @@ class SqlArtifactStore:
             )
             session.commit()
             return True
+
+    def append_audit_entry(
+        self,
+        timestamp: str,
+        event_type: str,
+        actor: str,
+        payload: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        """Atomically allocate the next audit-chain index, link previous_hash,
+        persist both the entry and audit_manifest inside a single SQL transaction.
+
+        Uses PostgreSQL transaction-scoped advisory locking (pg_advisory_xact_lock)
+        so multiple independent processes sharing one database never collide or
+        corrupt chain linkage. On failure, the transaction rolls back without
+        touching or deleting any other worker's committed record.
+        """
+        dialect = self._engine.dialect.name
+        lock_key = int.from_bytes(
+            hashlib.blake2b(f"masterdb:audit:{self.store_name}".encode("utf-8"), digest_size=8).digest(),
+            byteorder="big",
+            signed=True,
+        )
+        max_attempts = 1 if dialect == "postgresql" else 16
+
+        for attempt in range(max_attempts):
+            try:
+                with Session(self._engine) as session:
+                    if dialect == "postgresql":
+                        session.execute(text("SELECT pg_advisory_xact_lock(:k)"), {"k": lock_key})
+                    elif dialect == "sqlite":
+                        session.execute(text("BEGIN IMMEDIATE"))
+
+                    manifest_row = session.get(ArtifactRecord, (self.store_name, "audit_manifest"))
+                    if manifest_row is not None:
+                        manifest = json.loads(manifest_row.value_json)
+                        if not isinstance(manifest, dict):
+                            raise ValueError("Malformed audit_manifest record: expected JSON object.")
+                        idx = int(manifest["count"])
+                        previous_hash = str(manifest["last_hash"])
+                        if idx < 0 or len(previous_hash) != 64:
+                            raise ValueError("Malformed audit_manifest values.")
+                    else:
+                        idx = 0
+                        previous_hash = "0" * 64
+
+                    entry_key = f"audit_entry_{idx:08d}"
+                    if session.get(ArtifactRecord, (self.store_name, entry_key)) is not None:
+                        raise RuntimeError(
+                            f"Audit consistency failure: entry '{entry_key}' already exists for manifest count {idx}."
+                        )
+
+                    data = json.dumps(
+                        {
+                            "timestamp": timestamp,
+                            "event_type": event_type,
+                            "actor": actor,
+                            "payload": payload,
+                            "previous_hash": previous_hash,
+                        },
+                        sort_keys=True,
+                        separators=(",", ":"),
+                    )
+                    entry_hash = hashlib.sha256(data.encode("utf-8")).hexdigest()
+                    record = {
+                        "index": idx,
+                        "timestamp": timestamp,
+                        "event_type": event_type,
+                        "actor": actor,
+                        "payload": payload,
+                        "previous_hash": previous_hash,
+                        "entry_hash": entry_hash,
+                    }
+                    now = datetime.now(timezone.utc)
+                    session.add(
+                        ArtifactRecord(
+                            store_name=self.store_name,
+                            key=entry_key,
+                            value_json=json.dumps(record),
+                            updated_at=now,
+                        )
+                    )
+                    manifest_json = json.dumps({"count": idx + 1, "last_hash": entry_hash})
+                    if manifest_row is not None:
+                        manifest_row.value_json = manifest_json
+                        manifest_row.updated_at = now
+                    else:
+                        session.add(
+                            ArtifactRecord(
+                                store_name=self.store_name,
+                                key="audit_manifest",
+                                value_json=manifest_json,
+                                updated_at=now,
+                            )
+                        )
+                    session.commit()
+                    return record
+            except (IntegrityError, OperationalError):
+                if dialect != "sqlite" or attempt + 1 >= max_attempts:
+                    raise
+                time.sleep(0.01 * (attempt + 1))
+
+        raise RuntimeError("Failed to append audit entry after exhausting retries.")
 
     # -- Target Dataset Persistence -------------------------------------------
 
