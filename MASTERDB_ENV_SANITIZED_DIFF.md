@@ -2,7 +2,8 @@
 
 **Date:** 2026-12-19  
 **Source Inspected:** `env_(6)` (`75` lines, `4,231` bytes, `22` unique keys, **`3` duplicate keys**, `0` syntax anomalies)  
-**Final Status:** **`BLOCKED — DATABASE VERIFICATION PENDING`**  
+**Final Status:** **`HISTORICAL — SUPERSEDED BY INTERNAL POSTGRESQL DECISION (Kavy)`**  
+> **Superseding Decision Note (2026-12-19 / 2026-12-22):** Kavy's later decision **retains internal PostgreSQL at `postgres:5432/masterdb`**. Historical `dpg-da23fi0jo6nc73fjau5g-a/masterdb_db` diff lines are preserved for audit history only. `POSTGRES_PASSWORD` length change (`27` -> `25`) remains **unconfirmed**; `audit_records` concurrency failure and `deploy-production.yml:136-140` duplicate-variable risk remain **`OPEN`**.  
 **Note:** Because Alay's active runtime PostgreSQL identity check (`current_database()`, `inet_server_addr()`, `inet_server_port()`, `version()`) has not yet been provided, **no deployable `.env` was finalized** and all secrets remain strictly redacted.
 
 ---

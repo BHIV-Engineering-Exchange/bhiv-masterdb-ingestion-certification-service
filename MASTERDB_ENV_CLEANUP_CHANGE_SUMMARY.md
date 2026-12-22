@@ -2,7 +2,8 @@
 
 **Date:** 2026-12-19  
 **Source File:** `env_(6)` (`75` lines, `4,231` bytes, `22` unique keys, `3` duplicate keys, `0` syntax anomalies)  
-**Final Status:** **`BLOCKED — DATABASE VERIFICATION PENDING`**  
+**Final Status:** **`HISTORICAL — SUPERSEDED BY INTERNAL POSTGRESQL DECISION (Kavy)`**  
+> **Superseding Decision Note (2026-12-19 / 2026-12-22):** Kavy's later owner decision **retains internal PostgreSQL at `postgres:5432/masterdb`** (no external PostgreSQL migration). Historical external-DB references below are preserved for audit traceability only. The `POSTGRES_PASSWORD` length change (`env_(6)` `len=27` -> `env_(7)` `len=25`) remains **unconfirmed**; raw vs. URL-encoded password representation (`url_matches_deploy_template=False`) is distinct from an actual credential mismatch (`password_match=True` when decoded). The `audit_records` concurrency failure and `deploy-production.yml:136-140` duplicate-variable risk remain **`OPEN`**.  
 **Scope:** Local, read-only/draft preparation only. No live VM changes, service restarts, deployments, policy activations, secret commits, or GitHub pushes performed.
 
 ---

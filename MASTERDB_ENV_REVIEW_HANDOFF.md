@@ -1,7 +1,8 @@
 # MasterDB `.env` Review Handoff (For Rayyan, Alay & Kavy)
 
 **Date:** 2026-12-19  
-**Deployment Approval Status:** **`BLOCKED — DATABASE VERIFICATION PENDING`**
+**Deployment Approval Status:** **`HISTORICAL — SUPERSEDED BY INTERNAL POSTGRESQL DECISION (Kavy)`**  
+> **Superseding Decision Note (2026-12-19 / 2026-12-22):** Kavy's later decision **retains internal PostgreSQL at `postgres:5432/masterdb`**. Historical external-DB notes below are retained for audit traceability. `POSTGRES_PASSWORD` length change (`27` -> `25`) remains **unconfirmed**; raw vs. URL-encoded password representation is distinct from an actual credential mismatch (`password_match=True` after URL decoding). The `audit_records` concurrency failure and `deploy-production.yml:136-140` duplicate-variable risk remain **`OPEN`**.
 
 ---
 

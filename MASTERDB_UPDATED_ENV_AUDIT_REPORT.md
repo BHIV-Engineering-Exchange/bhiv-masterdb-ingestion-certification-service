@@ -2,7 +2,8 @@
 
 **Date:** 2026-12-19  
 **Files Compared (Strictly Redacted):** `env_(6)` (`75` lines, `4,231` bytes, `22` unique keys, `3` duplicates) vs. `env_(7)` (`71` lines, `3,992` bytes, `22` unique keys, **`0` duplicates**)  
-**Final Verdict:** **`BLOCKED — DATABASE VERIFICATION PENDING`**
+**Final Verdict:** **`HISTORICAL — SUPERSEDED BY INTERNAL POSTGRESQL DECISION (Kavy)`**  
+> **Superseding Decision Note (2026-12-19 / 2026-12-22):** Kavy's later decision **retains internal PostgreSQL at `postgres:5432/masterdb`** (external PostgreSQL migration canceled). In `env_(7)`, decoded `MASTERDB_DATABASE_URL` password **matches** `POSTGRES_PASSWORD` (`password_match=True`, `len=25`); `url_matches_deploy_template=False` reflects raw vs. URL-encoded password representation rather than a credential mismatch. The `env_(6)` -> `env_(7)` `POSTGRES_PASSWORD` length change (`27` -> `25`) remains **unconfirmed**, and the `audit_records` concurrency failure and `deploy-production.yml:136-140` duplicate-variable risk remain **`OPEN`**.
 
 ---
 
