@@ -126,48 +126,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if [ -z "$MASTERDB_ENV_FILE" ] || [ -z "$POSTGRES_PASSWORD" ]; then
-            echo "ERROR: Required production secrets are empty." >&2
-            exit 1
-          fi
-          cat > .env <<EOF
-          ${MASTERDB_ENV_FILE}
-
-          POSTGRES_DB=masterdb
-          POSTGRES_USER=masterdb
-          POSTGRES_PASSWORD=${POSTGRES_PASSWORD}
-          EOF
-          echo "MASTERDB_DATABASE_URL=postgresql://masterdb:$(python3 -c 'import os,urllib.parse; print(urllib.parse.quote(os.environ["POSTGRES_PASSWORD"], safe=""))')@postgres:5432/masterdb" >> .env
+          python3 scripts/build_production_env.py .env
           chmod 600 .env
-
-          python3 - <<'PYCODE'
-          from pathlib import Path
-          config = {}
-          for line in Path(".env").read_text().splitlines():
-              line = line.strip()
-              if not line or line.startswith("#") or "=" not in line:
-                  continue
-              key, value = line.split("=", 1)
-              config[key.strip()] = value.strip().strip('"').strip("'")
-          errors = []
-          for key in ("ENVIRONMENT", "JWT_ALGORITHM", "AUTH_JWT_SECRET", "AUTH_ISSUER", "AUTH_JWT_AUDIENCE"):
-              if not config.get(key):
-                  errors.append(f"{key} is missing")
-          if config.get("ENVIRONMENT", "").lower() != "production":
-              errors.append("ENVIRONMENT must be production")
-          algs = {a.strip().upper() for a in config.get("JWT_ALGORITHM", "").split(",") if a.strip()}
-          if not algs or not algs.issubset({"RS256", "EDDSA"}):
-              errors.append("JWT_ALGORITHM must be RS256, EdDSA, or RS256,EdDSA")
-          if "RS256" in algs and not (config.get("AUTH_JWT_PUBLIC_KEY") or config.get("AUTH_JWT_PUBLIC_KEY_PATH")):
-              errors.append("RS256 public key configuration is missing")
-          if "EDDSA" in algs and not (config.get("AUTH_SARATHI_PINNED_KEYS") or config.get("AUTH_SARATHI_PINNED_KEYS_PATH")):
-              errors.append("Sarathi EdDSA pinned key configuration is missing")
-          if errors:
-              for e in errors:
-                  print(f"ERROR: {e}")
-              raise SystemExit(1)
-          print("Production authentication configuration validated.")
-          PYCODE
 
       - name: Copy .env and deployment script to VM
         env:

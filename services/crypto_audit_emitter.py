@@ -265,6 +265,33 @@ class CryptoAuditEmitter:
         if timestamp is None:
             timestamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
         with self._lock:
+            if self._store is not None and hasattr(self._store, "append_audit_entry"):
+                try:
+                    record = self._store.append_audit_entry(
+                        timestamp=timestamp,
+                        event_type=event_type,
+                        actor=actor,
+                        payload=payload,
+                    )
+                except Exception as exc:
+                    raise AuditPersistenceError(
+                        f"Failed to atomically persist audit entry ('{event_type}'): {exc}"
+                    ) from exc
+
+                entry = AuditEntry(
+                    timestamp=str(record["timestamp"]),
+                    event_type=str(record["event_type"]),
+                    actor=str(record["actor"]),
+                    payload=dict(record["payload"]),
+                    previous_hash=str(record["previous_hash"]),
+                    entry_hash=str(record["entry_hash"]),
+                )
+                if len(self._chain) == int(record["index"]):
+                    self._chain.append(entry)
+                else:
+                    self._load_from_store(strict=False)
+                return entry
+
             previous_hash = self._chain[-1].entry_hash if self._chain else "0" * 64
             data = json.dumps(
                 {
@@ -336,6 +363,8 @@ class CryptoAuditEmitter:
 
     def verify_chain(self) -> bool:
         with self._lock:
+            if self._store is not None and hasattr(self._store, "append_audit_entry"):
+                self._load_from_store(strict=False)
             if self._is_corrupt:
                 return False
             for i, entry in enumerate(self._chain):
