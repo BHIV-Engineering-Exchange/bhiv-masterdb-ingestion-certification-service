@@ -2,6 +2,7 @@
 from datetime import datetime, timezone
 import hashlib
 import json
+import os
 from typing import Any, Dict, List, Optional, Tuple
 
 from sqlalchemy import desc, select, text
@@ -45,10 +46,19 @@ def _canonical_hash(obj: Any) -> str:
 class CmoWorkflowService:
     """Transactional persistence service for CMO WorkflowRecords."""
 
-    def __init__(self, database_url: str) -> None:
+    def __init__(self, database_url: str, *, auto_migrate: Optional[bool] = None) -> None:
         self.database_url = database_url
         self.engine = configure_cmo_engine(database_url)
-        migrate_cmo_schema(self.engine)
+        if auto_migrate is None:
+            is_prod = (
+                os.environ.get("ENVIRONMENT") or os.environ.get("APP_ENV") or os.environ.get("MASTERDB_ENV") or ""
+            ).strip().lower() in ("production", "prod")
+            is_sqlite = database_url.strip().lower().startswith("sqlite")
+            auto_migrate = (not is_prod) or is_sqlite or (
+                os.environ.get("CMO_AUTO_MIGRATE", "").strip().lower() in ("true", "1", "yes")
+            )
+        if auto_migrate:
+            migrate_cmo_schema(self.engine)
 
     def health_check(self) -> bool:
         try:
@@ -223,10 +233,12 @@ class CmoWorkflowService:
         with Session(self.engine) as session:
             with session.begin():
                 row = session.execute(
-                    select(CmoWorkflowRecordORM).where(
+                    select(CmoWorkflowRecordORM)
+                    .where(
                         CmoWorkflowRecordORM.tenant_id == tenant_id,
                         CmoWorkflowRecordORM.request_id == request_id,
                     )
+                    .with_for_update()
                 ).scalar_one_or_none()
                 if row is None:
                     raise CmoWorkflowNotFoundError(f"WorkflowRecord '{request_id}' not found.")
@@ -256,6 +268,16 @@ class CmoWorkflowService:
                     raise CmoWorkflowConflictError(
                         f"WorkflowRecord '{request_id}' is already finalized ({row.status})."
                     )
+
+                if payload.status in (WorkflowStatus.APPROVED, WorkflowStatus.REJECTED):
+                    if row.status != WorkflowStatus.AWAITING_APPROVAL.value:
+                        raise CmoWorkflowConflictError(
+                            f"Human decision '{payload.status.value}' requires AWAITING_APPROVAL state, got '{row.status}'."
+                        )
+                    if payload.approval is None:
+                        raise CmoWorkflowValidationError(
+                            f"Human decision '{payload.status.value}' requires an approval decision record."
+                        )
 
                 rec_dict = json.loads(row.record_json)
                 rec_dict["status"] = payload.status.value

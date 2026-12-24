@@ -48,10 +48,7 @@ def _authorize_cmo_principal(identity: AuthIdentity) -> None:
     entitled_cmo = bool(
         registry and registry._is_actor_entitled_to_application(identity.actor, identity.roles, "CMO_AGENT")
     )
-    entitled_tantra = bool(
-        registry and registry._is_actor_entitled_to_application(identity.actor, identity.roles, "TANTRA")
-    )
-    if not (entitled_cmo or entitled_tantra):
+    if not entitled_cmo:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail=f"Actor '{identity.actor}' is not entitled for CMO_AGENT workflow persistence.",

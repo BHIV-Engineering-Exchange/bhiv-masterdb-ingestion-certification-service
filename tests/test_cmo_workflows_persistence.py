@@ -56,7 +56,8 @@ def _sample_record(
 def cmo_client(tmp_path, monkeypatch):
     db_file = tmp_path / "cmo_test.db"
     svc = CmoWorkflowService(database_url=f"sqlite:///{db_file}")
-    monkeypatch.setattr(main.app.state, "cmo_service", svc, raising=False)
+    orig_cmo_service = getattr(main.app.state, "cmo_service", None)
+    main.app.state.cmo_service = svc
     monkeypatch.setenv("AUTH_ENTITLED_APPS_CMO_AGENT", "CMO_AGENT")
     monkeypatch.setenv("AUTH_ALLOWED_TENANTS_CMO_AGENT", "tenant:cmo_agent,tenant:cmo_secondary")
     monkeypatch.setenv("AUTH_ENTITLED_APPS_OTHER_TENANT", "CMO_AGENT")
@@ -78,6 +79,7 @@ def cmo_client(tmp_path, monkeypatch):
     client = TestClient(main.app)
     yield client, svc, current_identity, db_file
     main.app.dependency_overrides.clear()
+    main.app.state.cmo_service = orig_cmo_service
 
 
 def test_cmo_workflows_crud_pagination_audit_and_restart(cmo_client):
@@ -277,3 +279,69 @@ def test_cmo_openapi_and_ready_check(cmo_client):
     assert "/cmo/workflows/{request_id}" in openapi["paths"]
     ready = client.get("/ready").json()
     assert ready["checks"]["cmo_db"] == "ok"
+
+
+def test_cmo_tantra_only_entitlement_human_transition_and_prod_migration_guard(cmo_client, tmp_path, monkeypatch):
+    client, _, current_identity, _ = cmo_client
+
+    # 1. TANTRA-only entitlement (without CMO_AGENT) must be rejected (403)
+    monkeypatch.setenv("AUTH_ENTITLED_APPS_TANTRA_ONLY_ACTOR", "TANTRA")
+    current_identity["id"] = AuthIdentity(
+        actor="TANTRA_ONLY_ACTOR",
+        roles=["ecosystem-reader"],
+        auth_method="EdDSA",
+        issuer="https://sarathi.bhiv.internal/authority",
+        is_tantra_verified=True,
+    )
+    rec_t = _sample_record("REQ-TANTRA-ONLY")
+    resp_t = client.post(
+        "/cmo/workflows",
+        json={"record": rec_t.model_dump(mode="json")},
+        headers={"Idempotency-Key": "idem-tantra-only"},
+    )
+    assert resp_t.status_code == 403
+
+    # Restore entitled CMO_AGENT identity
+    current_identity["id"] = AuthIdentity(
+        actor="CMO_AGENT",
+        roles=["ecosystem-reader"],
+        auth_method="EdDSA",
+        issuer="https://sarathi.bhiv.internal/authority",
+        is_tantra_verified=True,
+    )
+
+    # 2. Invalid human approval transition from CONFLICT_DETECTED -> APPROVED is rejected (409)
+    rec_conflict = _sample_record("REQ-CONF-01", status=WorkflowStatus.CONFLICT_DETECTED)
+    c_resp = client.post(
+        "/cmo/workflows",
+        json={"record": rec_conflict.model_dump(mode="json")},
+        headers={"Idempotency-Key": "idem-conf-01"},
+    )
+    assert c_resp.status_code == 201
+    bad_approve = client.patch(
+        "/cmo/workflows/REQ-CONF-01",
+        json={
+            "status": "APPROVED",
+            "approval": {
+                "request_id": "REQ-CONF-01",
+                "decision": "APPROVED",
+                "reviewer": "Aditi Rao",
+                "decision_notes": "Should be blocked",
+            },
+            "updated_at": datetime.now(timezone.utc).isoformat(),
+        },
+        headers={"If-Match": '"1"', "Idempotency-Key": "idem-conf-upd"},
+    )
+    assert bad_approve.status_code == 409
+
+    # 3. Production startup must not auto-migrate non-sqlite DB unless CMO_AUTO_MIGRATE=true
+    monkeypatch.setenv("ENVIRONMENT", "production")
+    monkeypatch.delenv("CMO_AUTO_MIGRATE", raising=False)
+    called = {"migrate": 0}
+    monkeypatch.setattr("services.cmo.service.configure_cmo_engine", lambda url: object())
+    monkeypatch.setattr(
+        "services.cmo.service.migrate_cmo_schema",
+        lambda engine: called.__setitem__("migrate", called["migrate"] + 1),
+    )
+    CmoWorkflowService(database_url="postgresql://user:pass@localhost:5432/masterdb")
+    assert called["migrate"] == 0
