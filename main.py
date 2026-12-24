@@ -1,3 +1,4 @@
+import json
 import logging
 import os
 from datetime import datetime, timezone
@@ -4915,3 +4916,29 @@ def get_opensky_flight_dataset_records(
         callsign=callsign,
         limit=limit,
     )
+
+
+@app.get("/geospatial/maharashtra/bhima/reservoirs")
+def get_verified_bhima_reservoir_geojson(identity: AuthIdentity = Depends(get_identity)) -> Dict[str, Any]:
+    """Return Bharatmaps reservoirs intersecting India-WRIS Bhima sub-basins."""
+    path = Path(__file__).resolve().parent / "datasets" / "maharashtra_water" / "bhima_basin_reservoirs_verified.geojson"
+    try:
+        with path.open("r", encoding="utf-8") as handle:
+            return json.load(handle)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="Verified Bhima reservoir dataset is unavailable") from exc
+    except json.JSONDecodeError as exc:
+        raise HTTPException(status_code=500, detail="Verified Bhima reservoir dataset is invalid") from exc
+
+
+@app.get("/geospatial/maharashtra/reservoirs")
+def get_maharashtra_reservoir_geojson(identity: AuthIdentity = Depends(get_identity)) -> Dict[str, Any]:
+    """Return the full state-filtered Bharatmaps reservoir snapshot."""
+    path = Path(__file__).resolve().parent / "datasets" / "maharashtra_water" / "maharashtra_reservoirs_bharatmaps_all.geojson"
+    try:
+        with path.open("r", encoding="utf-8") as handle:
+            return json.load(handle)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="Maharashtra reservoir dataset is unavailable") from exc
+    except json.JSONDecodeError as exc:
+        raise HTTPException(status_code=500, detail="Maharashtra reservoir dataset is invalid") from exc
