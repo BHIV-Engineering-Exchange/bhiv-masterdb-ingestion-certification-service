@@ -186,9 +186,12 @@ from services.bucket_client import BucketClient, BucketUnavailableError
 from api.production import router as production_router
 from api.pravah import router as pravah_router
 from api.vajra import router as vajra_router
+from api.cmo import router as cmo_router
 from api.governance import router as governance_router
 from api.governance_review import router as governance_review_router
 from governance.security.middleware import SecurityError as GovernanceSecurityError
+from services.cmo.schema import resolve_cmo_database_url
+from services.cmo.service import CmoWorkflowService
 from services.vajra.schema import resolve_vajra_database_url
 from services.vajra.service import VajraRepositoryService
 from security.middleware import ReplayMitigationTable, RS256JWTVerifier, SecurityMiddleware
@@ -388,6 +391,7 @@ app.state.pravah_state_machine = pravah_state_machine
 app.state.event_pipeline = event_pipeline
 app.include_router(pravah_router)
 app.include_router(vajra_router)
+app.include_router(cmo_router)
 app.include_router(governance_router)
 app.include_router(governance_review_router)
 
@@ -700,6 +704,14 @@ _vajra_db_url = resolve_vajra_database_url(
 )
 vajra_service = VajraRepositoryService(database_url=_vajra_db_url)
 app.state.vajra_service = vajra_service
+
+_cmo_db_url = resolve_cmo_database_url(
+    database_url=_DATABASE_URL,
+    storage_dir=_STORAGE_ROOT,
+    is_production=_IS_PRODUCTION,
+)
+cmo_service = CmoWorkflowService(database_url=_cmo_db_url)
+app.state.cmo_service = cmo_service
 
 
 earthquake_observation_service = EarthquakeObservationService(
@@ -2407,6 +2419,19 @@ def ready() -> JSONResponse:
             checks["vajra_db"] = "ok"
     except Exception as exc:  # noqa: BLE001 - readiness probe, report any failure
         checks["vajra_db"] = f"error: {exc}"
+        ok = False
+    try:
+        cmo_svc = getattr(app.state, "cmo_service", None)
+        if cmo_svc is None:
+            checks["cmo_db"] = "error: cmo_service is not initialized"
+            ok = False
+        elif cmo_svc.health_check():
+            checks["cmo_db"] = "ok"
+        else:
+            checks["cmo_db"] = "error: cmo_db ping failed"
+            ok = False
+    except Exception as exc:  # noqa: BLE001
+        checks["cmo_db"] = f"error: {exc}"
         ok = False
 
     grant_store = getattr(capability_registry_service, "grant_store", None)
