@@ -80,13 +80,20 @@ elif a[0] == "pull":
     save()
     sys.exit(0)
 elif a[0] == "compose":
+    def db_from_env():
+        path = Path(a[a.index("--env-file") + 1])
+        raw = next((line.split("=", 1)[1] for line in path.read_text().splitlines()
+                    if line.startswith("MASTERDB_DATABASE_URL=")), "")
+        if raw.startswith("'") and raw.endswith("'"):
+            raw = raw[1:-1].replace("\\'", "'")
+        return raw
     if "config" in a:
         if "--format" in a:
             if s["fail_config"]:
                 sys.exit(1)
             config = {"services":{
                 "api":{"image":s["new_ref"],"container_name":"masterdb-api",
-                       "environment":{"MASTERDB_DATABASE_URL":s["candidate_db_url"]},
+                       "environment":{"MASTERDB_DATABASE_URL":s["candidate_db_url"] if s["candidate_db_url"] is not None else db_from_env()},
                        "ports":[{"published":"30308","target":8000}],
                        "volumes":[{"type":"volume","source":"masterdb_datasets","target":"/app/datasets"}]},
                 "postgres":{"volumes":[{"type":"volume","source":"masterdb_postgres_data","target":"/var/lib/postgresql/data"}]}
@@ -105,6 +112,7 @@ elif a[0] == "compose":
             save()
             sys.exit(1)
         s["current"] = desired
+        s["db_url"] = db_from_env()
         s["api_exists"] = True
         save()
         sys.exit(0)
@@ -165,7 +173,11 @@ class TestUnifiedGovernance(unittest.TestCase):
         validate = names.index("Validate production secrets and selected action")
         self.assertLess(validate, names.index("Install deployment tools (sshpass)"))
         self.assertLess(validate, names.index("Deploy MasterDB to VM"))
-        self.assertLess(validate, names.index("Create production environment"))
+        self.assertNotIn("Create production environment", names)
+        self.assertNotIn("secrets.MASTERDB_ENV_FILE", yaml.safe_dump(job))
+        self.assertNotIn("secrets.POSTGRES_PASSWORD", yaml.safe_dump(job))
+        archive = steps[names.index("Create deployment archive")]["run"]
+        self.assertNotIn(" .env ", archive)
         self.assertIn("StrictHostKeyChecking accept-new", steps[names.index("Configure SSH connection")]["run"])
         self.assertNotIn("VM_SSH_KNOWN_HOSTS", yaml.safe_dump(job))
         self.assertIn("deploy-remote.sh", steps[names.index("Deploy MasterDB to VM")]["run"])
@@ -258,14 +270,13 @@ class TestVMDeployment(unittest.TestCase):
         self.stage = self.root / "stage"
         self.stage.mkdir()
         self.staged = self.stage / ".env"
-        self.staged.write_text("CONFIG=new\n")
         (self.stage / "docker-compose.yml").write_text(f"services:\n  api:\n    image: {NEW_REF}\n")
         with tarfile.open(self.stage / "deployment.tar.gz", "w:gz") as bundle:
-            bundle.add(self.staged, arcname=".env")
             bundle.add(self.stage / "docker-compose.yml", arcname="docker-compose.yml")
         self.script = self.root / "deploy-remote.sh"
         self.script.write_text(remote_script())
-        (self.deploy / ".env").write_text("CONFIG=old\n")
+        self.original_env = "CONFIG=old\nPOSTGRES_DB=masterdb\nMASTERDB_DATABASE_URL=postgresql://old:stale@old-db:5432/old\n"
+        (self.deploy / ".env").write_text(self.original_env)
         (self.deploy / "docker-compose.yml").write_text("services:\n  api:\n    image: bhiv/masterdb:old\n")
         self.state = self.root / "state.json"
         self.log = self.root / "docker.log"
@@ -274,7 +285,7 @@ class TestVMDeployment(unittest.TestCase):
             "pg_health": "healthy", "api_exists": True, "images": {},
             "fail_health": False, "fail_ready": False,
             "fail_config": False, "fail_active_config": False, "fail_start": False,
-            "new_ref": NEW_REF, "db_url": DB_URL, "candidate_db_url": DB_URL,
+            "new_ref": NEW_REF, "db_url": DB_URL, "candidate_db_url": None,
             "candidate_volume": "masterdb_datasets",
         }))
         self.log.touch()
@@ -307,7 +318,15 @@ class TestVMDeployment(unittest.TestCase):
         data = json.loads(self.state.read_text())
         self.assertEqual(data["current"], image)
         self.assertEqual(data["pg_id"], "pg-original")
-        self.assertEqual((self.deploy / ".env").read_text(), f"CONFIG={config}\n")
+        env_text = (self.deploy / ".env").read_text()
+        self.assertIn("CONFIG=old\n", env_text)
+        self.assertIn("POSTGRES_DB=masterdb\n", env_text)
+        if config == "original":
+            self.assertEqual(env_text, self.original_env)
+        else:
+            self.assertIn("MASTERDB_DATABASE_URL='" + data["db_url"].replace("'", "\\'") + "'\n", env_text)
+            self.assertEqual(data["db_url"], DB_URL)
+            self.assertEqual(env_text.count("MASTERDB_DATABASE_URL="), 1)
         for line in self.log.read_text().splitlines():
             if line.startswith("docker compose") and " up " in line:
                 self.assertTrue(line.endswith(" api"))
@@ -321,16 +340,17 @@ class TestVMDeployment(unittest.TestCase):
             with self.subTest(ref=ref):
                 result = self.run_deploy(ref=ref)
                 self.assertNotEqual(result.returncode, 0)
-                self.check_state(OLD_ID, "old")
+                self.check_state(OLD_ID, "original")
         self.assertEqual(self.log.read_text(), "")
 
     def test_deploy_success_backs_up_old_config_and_exact_image(self):
         result = self.run_deploy()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.check_state(NEW_ID, "new")
+        self.check_state(NEW_ID, "preserved")
         snapshot = self.deploy / (self.deploy / "history/previous_release").read_text().strip()
         self.assertEqual((snapshot / "image.id").read_text().strip(), OLD_ID)
-        self.assertEqual((snapshot / ".env").read_text(), "CONFIG=old\n")
+        self.assertEqual((snapshot / ".env.original").read_text(), self.original_env)
+        self.assertIn("MASTERDB_DATABASE_URL='" + DB_URL + "'", (snapshot / ".env").read_text())
         self.assertEqual((snapshot / ".env").stat().st_mode & 0o777, 0o600)
         self.assertIn("/health", self.log.read_text())
         self.assertIn("/ready", self.log.read_text())
@@ -340,21 +360,21 @@ class TestVMDeployment(unittest.TestCase):
         result = self.run_deploy()
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("Automatic rollback successful", result.stdout)
-        self.check_state(OLD_ID, "old")
+        self.check_state(OLD_ID, "preserved")
 
     def test_automatic_rollback_on_readiness_failure(self):
         self.modify_state(fail_ready=True)
         result = self.run_deploy()
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("Automatic rollback successful", result.stdout)
-        self.check_state(OLD_ID, "old")
+        self.check_state(OLD_ID, "preserved")
 
     def test_automatic_rollback_on_compose_start_failure(self):
         self.modify_state(fail_start=True)
         result = self.run_deploy()
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("Automatic rollback successful", result.stdout)
-        self.check_state(OLD_ID, "old")
+        self.check_state(OLD_ID, "preserved")
 
     def test_schema_guard_and_manual_rollback_even_if_api_missing(self):
         self.modify_state(fail_start=True)
@@ -365,7 +385,7 @@ class TestVMDeployment(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         result = self.run_deploy(action="rollback", ref="")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.check_state(OLD_ID, "old")
+        self.check_state(OLD_ID, "preserved")
 
     def test_manual_rollback_verifies_image_identity(self):
         result = self.run_deploy()
@@ -375,20 +395,20 @@ class TestVMDeployment(unittest.TestCase):
         self.modify_state(images={NEW_REF: NEW_ID, ref: NEW_ID})
         result = self.run_deploy(action="rollback", ref="")
         self.assertNotEqual(result.returncode, 0)
-        self.check_state(NEW_ID, "new")
+        self.check_state(NEW_ID, "preserved")
 
     def test_bad_compose_leaves_old_config_and_api(self):
         self.modify_state(fail_config=True)
         result = self.run_deploy()
         self.assertNotEqual(result.returncode, 0)
-        self.check_state(OLD_ID, "old")
+        self.check_state(OLD_ID, "original")
         self.assertFalse((self.deploy / "history/previous_release").exists())
 
     def test_active_config_failure_restores_files_without_schema_approval(self):
         self.modify_state(fail_active_config=True)
         result = self.run_deploy(allow="false")
         self.assertNotEqual(result.returncode, 0)
-        self.check_state(OLD_ID, "old")
+        self.check_state(OLD_ID, "original")
         self.assertFalse((self.deploy / "history/previous_release").exists())
         self.assertFalse((self.deploy / "docker-compose.release.yml").exists())
 
@@ -396,8 +416,30 @@ class TestVMDeployment(unittest.TestCase):
         self.modify_state(candidate_db_url="postgresql://masterdb:dummy@different-db:5432/masterdb")
         result = self.run_deploy()
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("DB identity differs", result.stderr)
-        self.check_state(OLD_ID, "old")
+        self.assertIn("does not preserve the live DB URL", result.stderr)
+        self.check_state(OLD_ID, "original")
+        self.assertNotIn("docker pull ", self.log.read_text())
+
+    def test_external_database_preserved_even_when_vm_env_has_stale_url(self):
+        external = "postgresql://live:dummy%40%24@database.example.invalid:5433/production?sslmode=require"
+        self.modify_state(db_url=external)
+        result = self.run_deploy()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        current = json.loads(self.state.read_text())
+        self.assertEqual(current["db_url"], external)
+        self.assertEqual(current["pg_id"], "pg-original")
+        self.assertIn("MASTERDB_DATABASE_URL='" + external + "'", (self.deploy / ".env").read_text())
+        self.assertNotIn(external, result.stdout + result.stderr)
+        result = self.run_deploy(action="rollback", ref="")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(json.loads(self.state.read_text())["db_url"], external)
+
+    def test_missing_live_db_url_stops_before_changes(self):
+        self.modify_state(db_url="")
+        result = self.run_deploy()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("No valid PostgreSQL URL", result.stderr)
+        self.check_state(OLD_ID, "original")
         self.assertNotIn("docker pull ", self.log.read_text())
 
     def test_existing_volume_change_fails_closed(self):
@@ -405,14 +447,14 @@ class TestVMDeployment(unittest.TestCase):
         result = self.run_deploy()
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("existing API data mount", result.stderr)
-        self.check_state(OLD_ID, "old")
+        self.check_state(OLD_ID, "original")
         self.assertNotIn("docker pull ", self.log.read_text())
 
     def test_unhealthy_postgres_blocks_before_replacing_api(self):
         self.modify_state(pg_health="unhealthy")
         result = self.run_deploy()
         self.assertNotEqual(result.returncode, 0)
-        self.check_state(OLD_ID, "old")
+        self.check_state(OLD_ID, "original")
         self.assertNotIn("docker pull ", self.log.read_text())
 
 if __name__ == "__main__":
