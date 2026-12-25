@@ -40,7 +40,23 @@ COPY security/ ./security/
 COPY . .
 
 # Set permissions for the non-root user
-RUN chown -R appuser:appuser /app /home/appuser/.local
+# Prepare persistent storage directories
+RUN mkdir -p \
+    /app/datasets \
+    /app/reports \
+    /app/registry_store \
+    /app/knowledge_object_store \
+    /app/retrieval_evidence_store \
+    /app/shared_store \
+    && chown -R appuser:appuser \
+       /app /home/appuser/.local \
+    && chmod 750 \
+       /app/datasets \
+       /app/reports \
+       /app/registry_store \
+       /app/knowledge_object_store \
+       /app/retrieval_evidence_store \
+       /app/shared_store
 
 USER appuser
 
