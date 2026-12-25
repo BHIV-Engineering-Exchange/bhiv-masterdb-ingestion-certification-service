@@ -1,0 +1,55 @@
+{
+  "source_id": "src-bharatmaps-bhima-reservoirs",
+  "name": "Bharatmaps Maharashtra reservoirs intersecting Bhima Upper/Lower sub-basins",
+  "authority": "Bharatmaps / India-WRIS",
+  "source_type": "VERIFIED_BHIMA_BASIN_RESERVOIR_POLYGONS",
+  "licence": "SOURCE_SPECIFIC_TERMS",
+  "access_method": "ARCGIS_REST_GEOJSON",
+  "geographic_coverage": "Bhima Upper and Lower sub-basins, Maharashtra",
+  "update_characteristics": "SNAPSHOT_RETRIEVED 2026-12-24T10:07:57.950211+00:00",
+  "reliability_limitations": "INTERSECTION DOES NOT ESTABLISH HYDROLOGICAL CONNECTIVITY; SOURCE FRESHNESS UNSPECIFIED",
+  "attribution": "Bharatmaps; India-WRIS/CWC",
+  "connector": "Bharatmaps WaterBody MapServer layer 9",
+  "last_validation": "2026-12-24T10:07:57.950211+00:00",
+  "status": "ACTIVE",
+  "provenance_reference": {
+    "dataset_id": "bharatmaps_bhima_basin_reservoirs",
+    "retrieved_at_utc": "2026-12-24T10:07:57.950211+00:00",
+    "source_url": "https://bharatmapsparivesh.parivesh.nic.in/parivesh_bharatmaps/rest/services/WaterBody/WaterBody/MapServer/9",
+    "layer_id": 9,
+    "source_crs": "EPSG:3857",
+    "output_crs": "EPSG:4326",
+    "state_filter": {
+      "original_value": "Maharastra",
+      "normalized_value": "Maharashtra",
+      "records": 17
+    },
+    "basin_reference": {
+      "source_url": "https://arc.indiawris.gov.in/server/rest/services/SubInfoSysLCC/River_StreamOrder/MapServer/2",
+      "layer_id": 2,
+      "subbasins": [
+        "Bhima Upper",
+        "Bhima Lower"
+      ]
+    },
+    "record_count_all_maharashtra": 17,
+    "record_count_verified_bhima_basin": 3,
+    "verified_reservoir_names": [
+      "Khadakwasla Reservoir",
+      "Bhima\\Ujjani Reservoir",
+      "Manikdoh"
+    ],
+    "ujjani_verified": true,
+    "method": "Filter Bharatmaps layer 9 by its observed state value Maharastra, normalize for reporting, reproject from EPSG:3857 to EPSG:4326 at query, and retain verified subset only where valid reservoir polygons intersect India-WRIS Bhima Upper or Bhima Lower polygons.",
+    "limitations": [
+      "Bharatmaps state spelling is preserved as received.",
+      "Spatial intersection establishes basin overlap, not hydrological connectivity or operational status.",
+      "Source update cadence is not specified in layer metadata."
+    ],
+    "verification_status": "VERIFIED",
+    "masterdb_read_endpoint": "/geospatial/maharashtra/bhima/reservoirs"
+  },
+  "write_authority_confirmed": true,
+  "created_at": "2026-12-24T10:07:57.961722+00:00",
+  "updated_at": "2026-12-24T10:07:57.961722+00:00"
+}
