@@ -65,7 +65,6 @@ jobs:
           test -f docker-compose.yml
           test -f requirements.txt
           test -f main.py
-          test -f scripts/build_production_env.py
           test -f tests/test_cicd_deployment_governance.py
           echo "Required deployment files are present."
 
@@ -320,28 +319,13 @@ jobs:
       # Create and validate production environment
       # ------------------------------------------------------
 
-      - name: Create production environment
-        if: env.ACTION == 'deploy'
-        env:
-          MASTERDB_ENV_FILE: ${{ secrets.MASTERDB_ENV_FILE }}
-          POSTGRES_PASSWORD: ${{ secrets.POSTGRES_PASSWORD }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          umask 077
-          install -d -m 700 "$RUNNER_TEMP/masterdb-deployment"
-          python3 scripts/build_production_env.py "$RUNNER_TEMP/masterdb-deployment/.env"
-          test -s "$RUNNER_TEMP/masterdb-deployment/.env"
-
-      # ------------------------------------------------------
-      # Generate production Compose from repository definition
-      # ------------------------------------------------------
-
       - name: Generate production Compose file
         if: env.ACTION == 'deploy'
         shell: bash
         run: |
           set -euo pipefail
+          umask 077
+          install -d -m 700 "$RUNNER_TEMP/masterdb-deployment"
           python3 -m pip install --quiet PyYAML==6.0.2
           python3 - <<'PY'
           import os, re, yaml
@@ -361,10 +345,6 @@ jobs:
           print("Production Compose generated with existing repository volume definitions.")
           PY
 
-          STAGE="$RUNNER_TEMP/masterdb-deployment"
-          docker compose --project-directory "$STAGE" --env-file "$STAGE/.env" \
-            -f "$STAGE/docker-compose.yml" config --quiet
-
       # ------------------------------------------------------
       # Package deployment files
       # ------------------------------------------------------
@@ -375,7 +355,7 @@ jobs:
         run: |
           set -euo pipefail
           umask 077
-          tar -czf "$RUNNER_TEMP/deployment.tar.gz" -C "$RUNNER_TEMP/masterdb-deployment" .env docker-compose.yml
+          tar -czf "$RUNNER_TEMP/deployment.tar.gz" -C "$RUNNER_TEMP/masterdb-deployment" docker-compose.yml
           chmod 600 "$RUNNER_TEMP/deployment.tar.gz"
 
       # ======================================================
@@ -416,9 +396,9 @@ jobs:
               [[ "${TARGET_IMAGE#"$TRUSTED_PREFIX"}" =~ ^[a-f0-9]{64}$ ]] || die "Immutable image digest is required."
               [[ -d "$STAGING" ]] || die "Staging directory not found."
               STAGING="$(realpath "$STAGING")"
-              # The runner uploads a private archive with exactly these two files.
+              # Only Compose is uploaded; existing runtime secrets stay on the VM.
               tar -xzf "$STAGING/deployment.tar.gz" -C "$STAGING"
-              [[ -s "$STAGING/.env" && -s "$STAGING/$BASE" ]] || die "Candidate files missing."
+              [[ -s "$STAGING/$BASE" ]] || die "Candidate Compose missing."
               ;;
             rollback)
               [[ "$ALLOW_ROLLBACK" = true ]] || die "Confirm database schema compatibility."
@@ -439,6 +419,7 @@ jobs:
           export DOCKER_USERNAME=bhiv
           # Only used to interpolate the legacy base file during rollback; the override pins its image.
           export IMAGE_TAG=unused
+          unset MASTERDB_DATABASE_URL
           
           log_event() {
             printf '%s | %s | %s\n' "$(date -u '+%Y-%m-%d %H:%M:%S UTC')" "$ACTION" "$1" >> history/DEPLOYMENT_EVENTS.log
@@ -515,6 +496,9 @@ jobs:
             cp "$snapshot/.env" .env.restore && chmod 600 .env.restore && mv .env.restore .env || return 1
             cp "$snapshot/$BASE" "$BASE" || return 1
             write_override "$ref" || return 1
+            if [[ -f "$snapshot/.env.original" ]]; then
+              printf '%s\n' '    environment:' '      MASTERDB_DATABASE_URL: "${MASTERDB_DATABASE_URL:?Live DB URL required}"' >> "$OVERRIDE" || return 1
+            fi
             compose config --quiet || return 1
             compose up -d --no-build --no-deps --force-recreate --pull never api || return 1
             health_check "$expected" || return 1
@@ -551,16 +535,45 @@ jobs:
           # These private files contain environment values; never print them.
           # ----------------------------------------------------------
           
+          docker_cmd inspect -f '{{json .Config.Env}}' "$CONTAINER_NAME" > "$STAGING/current-env.json"
+
+          # Preserve the VM's existing configuration and use the exact live API DB URL.
+          # Compose single-quoted values prevent interpolation of dollar signs in credentials.
+          python3 - "$STAGING" <<'PY'
+          import json, re, sys
+          from pathlib import Path
+          from urllib.parse import urlsplit
+          stage = Path(sys.argv[1])
+          running = dict(item.split("=", 1) for item in json.loads((stage / "current-env.json").read_text()) if "=" in item)
+          url = running.get("MASTERDB_DATABASE_URL", "")
+          try:
+              parsed = urlsplit(url)
+              valid = (parsed.scheme.split("+")[0] in ("postgres", "postgresql")
+                       and bool(parsed.hostname) and bool(parsed.path.strip("/"))
+                       and not any(ch in url for ch in ("\n", "\r", "\x00", "\\")))
+          except ValueError:
+              valid = False
+          if not valid:
+              raise SystemExit("ERROR: No valid PostgreSQL URL in the running API; refusing to guess.")
+          source = Path(".env").read_text()
+          key = re.compile(r"^\s*(?:export\s+)?MASTERDB_DATABASE_URL\s*=")
+          lines = [line for line in source.splitlines() if not key.match(line)]
+          escaped = url.replace("'", "\\'")
+          lines.append("MASTERDB_DATABASE_URL='" + escaped + "'")
+          path = stage / ".env"
+          path.write_text("\n".join(lines) + "\n")
+          path.chmod(0o600)
+          print("Existing VM environment retained; live database connection preserved.")
+          PY
+
           docker_cmd compose --project-name "$PROJECT" --project-directory "$STAGING" \
             --env-file "$STAGING/.env" -f "$STAGING/$BASE" config --format json > "$STAGING/candidate.json"
-          docker_cmd inspect -f '{{json .Config.Env}}' "$CONTAINER_NAME" > "$STAGING/current-env.json"
           docker_cmd inspect -f '{{json .Mounts}}' "$CONTAINER_NAME" > "$STAGING/current-mounts.json"
           docker_cmd inspect -f '{{json .Mounts}}' "$POSTGRES_CONTAINER" > "$STAGING/postgres-mounts.json"
           
           python3 - "$STAGING" "$TARGET_IMAGE" <<'PY'
           import json, sys
           from pathlib import Path
-          from urllib.parse import urlsplit, unquote
           stage, image = Path(sys.argv[1]), sys.argv[2]
           cfg = json.loads((stage / "candidate.json").read_text())
           services = cfg.get("services", {})
@@ -576,19 +589,10 @@ jobs:
               raise SystemExit("ERROR: Candidate port is not 30308:8000.")
           old = dict(v.split("=", 1) for v in json.loads((stage / "current-env.json").read_text()) if "=" in v)
           new = api.get("environment") or {}
-          def db_identity(value):
-              u = urlsplit(value or "")
-              return (u.scheme.split("+")[0].replace("postgresql", "postgres"),
-                      u.hostname, u.port or 5432, unquote(u.path),
-                      unquote(u.username or ""), unquote(u.password or ""), u.query)
-          try:
-              current = old.get("MASTERDB_DATABASE_URL")
-              candidate = new.get("MASTERDB_DATABASE_URL")
-              same = bool(current and candidate) and db_identity(current) == db_identity(candidate)
-          except (TypeError, ValueError):
-              same = False
-          if not same:
-              raise SystemExit("ERROR: Candidate DB identity differs from active MasterDB. Review securely; no deployment.")
+          current = old.get("MASTERDB_DATABASE_URL")
+          candidate = new.get("MASTERDB_DATABASE_URL")
+          if not current or current != candidate:
+              raise SystemExit("ERROR: Rendered Compose does not preserve the live DB URL; no deployment.")
           volumes = cfg.get("volumes") or {}
           def named_mounts(service):
               result = {}
@@ -638,8 +642,11 @@ jobs:
           printf '%s\n' "$CURRENT_ID" > "$SNAPSHOT/image.id"
           printf '%s\n' "$PROJECT" > "$SNAPSHOT/project"
           printf '%s\n' "$MASTERDB_PORT" > "$SNAPSHOT/port"
-          cp .env "$SNAPSHOT/.env"
-          chmod 600 "$SNAPSHOT/.env"
+          # Keep the untouched on-disk config for pre-start recovery, and a DB-preserving
+          # config for an API rollback (the old .env may not match its running container).
+          cp .env "$SNAPSHOT/.env.original"
+          cp "$STAGING/.env" "$SNAPSHOT/.env"
+          chmod 600 "$SNAPSHOT/.env" "$SNAPSHOT/.env.original"
           cp "$BASE" "$SNAPSHOT/$BASE"
           if [[ -f "$OVERRIDE" ]]; then cp "$OVERRIDE" "$SNAPSHOT/$OVERRIDE"; fi
           
@@ -651,7 +658,7 @@ jobs:
           API_ATTEMPTED=0
 
           restore_config_only() {
-            cp "$SNAPSHOT/.env" .env && chmod 600 .env &&
+            cp "$SNAPSHOT/.env.original" .env && chmod 600 .env &&
             cp "$SNAPSHOT/$BASE" "$BASE" || return 1
             if [[ -f "$SNAPSHOT/$OVERRIDE" ]]; then
               cp "$SNAPSHOT/$OVERRIDE" "$OVERRIDE" || return 1
@@ -763,7 +770,7 @@ jobs:
             echo ""
             echo "- Action: $ACTION"
             echo "- API port: $API_PORT"
-            echo "- Database: Existing PostgreSQL retained"
+            echo "- Database: Existing VM environment and live API database URL retained"
             echo "- Status: Successful"
             if [ "$ACTION" = deploy ]; then
               echo "- Commit: $SHORT_SHA"
