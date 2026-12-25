@@ -11,7 +11,7 @@ if "PYTEST_CURRENT_TEST" not in os.environ:
     load_dotenv(Path(__file__).resolve().with_name(".env"))
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
 
 from middleware.rate_limit_middleware import RateLimitMiddleware
 from middleware.rate_limiter import SlidingWindowRateLimiter
@@ -187,6 +187,7 @@ from services.tantra_interface_service import (
     TantraInterfaceService,
 )
 from services.validation_service import ValidationService
+from services.dataset_availability import classify_live_dataset
 from services.dataset_retrieval_service import (
     DatasetAccessDeniedError,
     DatasetNotRetrievableError,
@@ -245,6 +246,15 @@ from services import backup_service
 from services import startup_config
 from auth.constants import ADMIN_ROLE
 
+from auth.browser_session import (
+    CSRF_COOKIE_NAME,
+    SESSION_COOKIE_NAME,
+    BrowserSessionStore,
+    get_cookie_settings,
+    get_sso_config,
+    resolve_sso_roles,
+    sanitize_next_path,
+)
 from auth.models import AuthIdentity, TokenRequest, TokenResponse, ADMIN_ROLES, OPERATOR_ROLES, find_privileged_roles
 from services.vajra.schema import is_production_env
 from auth.dependencies import get_identity, require_admin_operator, require_capabilities_read, require_scope
@@ -329,10 +339,17 @@ _allowed_origins = [
 if not _allowed_origins:
     _allowed_origins = ["*"]
 
+_cookie_cors_requested = (os.environ.get("AUTH_COOKIE_CORS_ENABLED") or "").strip().lower() in (
+    "1",
+    "true",
+    "yes",
+)
+_allow_cors_credentials = _cookie_cors_requested and ("*" not in _allowed_origins)
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=_allowed_origins,
-    allow_credentials=False,
+    allow_credentials=_allow_cors_credentials,
     allow_methods=["*"],
     allow_headers=["*"],
     expose_headers=["X-Trace-Id", "X-Request-Id"],
@@ -1077,6 +1094,8 @@ canonical_repository_service = CanonicalRepositoryService(
 # auth_service instance/secret.
 auth_service = AuthService()
 app.state.auth_service = auth_service
+browser_session_store = BrowserSessionStore()
+app.state.browser_session_store = browser_session_store
 
 
 # --- Operational sync (PARIKSHAK review references, NIYANTRAN task state) ---
@@ -1832,7 +1851,7 @@ def list_datasets(identity: AuthIdentity = Depends(get_identity)) -> dict:
 def get_dataset_detail(dataset_id: str, identity: AuthIdentity = Depends(get_identity)) -> dict:
     """Return full dataset detail including history, knowledge object, and retrieval evidence."""
     if dataset_id == "ds-gev-opensky-flights":
-        return get_opensky_flight_dataset()
+        return get_opensky_flight_dataset(identity=identity)
     try:
         return dataset_retrieval_service.get_dataset(dataset_id)
     except PackageNotFoundError as exc:
@@ -2352,6 +2371,260 @@ def issue_token(request: TokenRequest) -> dict:
 
 
 # ---------------------------------------------------------------------------
+# Browser SSO & Server-Side Opaque Session (Pravesh SSO Contract)
+# ---------------------------------------------------------------------------
+
+
+def _set_browser_session_cookies(response: Response, session: Any) -> None:
+    cookie_cfg = get_cookie_settings()
+    max_age = max(60, int(session.expires_at - session.created_at))
+    response.set_cookie(
+        key=SESSION_COOKIE_NAME,
+        value=session.session_id,
+        max_age=max_age,
+        httponly=True,
+        secure=bool(cookie_cfg["secure"]),
+        samesite=str(cookie_cfg["samesite"]),
+        path="/",
+    )
+    response.set_cookie(
+        key=CSRF_COOKIE_NAME,
+        value=session.csrf_token,
+        max_age=max_age,
+        httponly=False,
+        secure=bool(cookie_cfg["secure"]),
+        samesite=str(cookie_cfg["samesite"]),
+        path="/",
+    )
+
+
+def _clear_browser_session_cookies(response: Response) -> None:
+    cookie_cfg = get_cookie_settings()
+    for cookie_name in (SESSION_COOKIE_NAME, CSRF_COOKIE_NAME):
+        response.delete_cookie(
+            key=cookie_name,
+            path="/",
+            secure=bool(cookie_cfg["secure"]),
+            samesite=str(cookie_cfg["samesite"]),
+        )
+
+
+def _extract_browser_sso_assertion(request: Request) -> Optional[str]:
+    for cookie_name in ("blackhole_token", "bhiv_token"):
+        val = request.cookies.get(cookie_name)
+        if val and val.strip():
+            return val.strip()
+    auth_header = request.headers.get("Authorization") or ""
+    if auth_header.lower().startswith("bearer "):
+        val = auth_header[7:].strip()
+        if val:
+            return val
+    return None
+
+
+def _get_masterdb_pravesh_adapter(request: Request):
+    from services.vajra.adapters import HttpPraveshSSOAdapter
+
+    injected = getattr(request.app.state, "masterdb_sso_adapter", None)
+    if injected is not None:
+        return injected
+    cfg = get_sso_config()
+    return HttpPraveshSSOAdapter(
+        auth_api_url=cfg["api_url"],
+        required_app=cfg["required_app"],
+    )
+
+
+def _create_sso_browser_session(request: Request, response: Response) -> Dict[str, Any]:
+    from services.vajra.adapters import VajraExternalDependencyUnavailableError
+    from services.vajra.service import VajraAuthenticationError
+
+    cfg = get_sso_config()
+    if not cfg["api_url"] and getattr(request.app.state, "masterdb_sso_adapter", None) is None:
+        raise HTTPException(
+            status_code=503,
+            detail="Company SSO is not configured in this environment (PRAVESH_AUTH_API_URL / AUTH_API_URL).",
+        )
+
+    assertion = _extract_browser_sso_assertion(request)
+    if not assertion:
+        raise HTTPException(status_code=401, detail="DENY:MISSING_SSO_ASSERTION")
+
+    adapter = _get_masterdb_pravesh_adapter(request)
+    try:
+        claims = adapter.verify_sso_assertion(assertion)
+    except VajraExternalDependencyUnavailableError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except VajraAuthenticationError as exc:
+        raise HTTPException(status_code=401, detail=str(exc)) from exc
+
+    actor = str(claims.get("email") or claims.get("user_id") or "").strip()
+    if not actor:
+        raise HTTPException(status_code=401, detail="DENY:MISSING_SSO_IDENTITY")
+
+    trusted_roles = resolve_sso_roles(actor, idp_roles=claims.get("roles"))
+    session = browser_session_store.create_session(
+        actor=actor,
+        email=claims.get("email"),
+        roles=trusted_roles,
+        scopes=[],
+        entitlements=list(claims.get("allowedApps") or []),
+        provider="pravesh",
+        issuer="pravesh-sso",
+    )
+    _set_browser_session_cookies(response, session)
+    log_security_decision(
+        logger=logger,
+        outcome="ALLOW",
+        reason_code="ALLOW:SSO_SESSION_CREATED",
+        policy_reference=request.url.path,
+        actor_reference=actor,
+        correlation_id=getattr(request.state, "request_id", None),
+    )
+    return session.to_public_dict()
+
+
+@app.get("/auth/sso/status")
+def auth_sso_status(request: Request) -> dict:
+    """Public non-sensitive metadata describing whether browser company SSO is configured."""
+    cfg = get_sso_config()
+    has_adapter = getattr(request.app.state, "masterdb_sso_adapter", None) is not None
+    configured = bool((cfg["api_url"] or has_adapter) and cfg["login_url"])
+    return {
+        "provider": cfg["provider"],
+        "configured": configured,
+        "api_configured": bool(cfg["api_url"] or has_adapter),
+        "login_configured": bool(cfg["login_url"]),
+        "logout_configured": bool(cfg["logout_url"]),
+        "login_endpoint": "/auth/sso/login" if configured else None,
+        "logout_endpoint": "/auth/logout",
+        "session_endpoint": "/auth/session",
+        "manual_token_entry_required": False,
+        "local_token_enabled": not is_production_env(),
+    }
+
+
+@app.get("/auth/sso/login")
+def auth_sso_login(
+    request: Request,
+    next: Optional[str] = Query(default="/live-datasets/registry"),
+) -> Response:
+    """Redirect browser to the configured company SSO login page with safe return path."""
+    from urllib.parse import urlencode
+
+    cfg = get_sso_config()
+    if not cfg["login_url"]:
+        raise HTTPException(
+            status_code=503,
+            detail="Company SSO login URL is not configured (AUTH_SSO_LOGIN_URL / PRAVESH_LOGIN_URL).",
+        )
+    safe_next = sanitize_next_path(next)
+    callback_url = str(request.url_for("auth_sso_callback_get")) + "?" + urlencode({"next": safe_next})
+    sep = "&" if "?" in cfg["login_url"] else "?"
+    target = f"{cfg['login_url']}{sep}{urlencode({'redirect_uri': callback_url, 'next': safe_next})}"
+    return RedirectResponse(url=target, status_code=302)
+
+
+@app.get("/auth/sso/callback", name="auth_sso_callback_get")
+def auth_sso_callback_get(
+    request: Request,
+    next: Optional[str] = Query(default="/live-datasets/registry"),
+    error: Optional[str] = Query(default=None),
+) -> Response:
+    """Complete browser SSO login callback, set HttpOnly session cookie, and redirect safely."""
+    from urllib.parse import urlencode
+
+    safe_next = sanitize_next_path(next)
+    if error:
+        sep = "&" if "?" in safe_next else "?"
+        return RedirectResponse(
+            url=f"{safe_next}{sep}{urlencode({'auth_error': 'cancelled_or_denied'})}",
+            status_code=302,
+        )
+    redirect_resp = RedirectResponse(url=safe_next, status_code=302)
+    try:
+        _create_sso_browser_session(request, redirect_resp)
+    except HTTPException as exc:
+        sep = "&" if "?" in safe_next else "?"
+        err_code = "sso_unavailable" if exc.status_code == 503 else "auth_failed"
+        return RedirectResponse(
+            url=f"{safe_next}{sep}{urlencode({'auth_error': err_code})}",
+            status_code=302,
+        )
+    return redirect_resp
+
+
+@app.post("/auth/sso/callback")
+def auth_sso_callback_post(request: Request, response: Response) -> dict:
+    """Exchange an authenticated company SSO assertion for an opaque HttpOnly MASTERDB session."""
+    return _create_sso_browser_session(request, response)
+
+
+@app.get("/auth/session")
+@app.get("/auth/me")
+def get_auth_session(
+    request: Request,
+    identity: AuthIdentity = Depends(get_identity),
+) -> dict:
+    """Return active authenticated identity metadata without exposing tokens or secrets."""
+    session = getattr(request.state, "_browser_session", None)
+    if session is not None:
+        return session.to_public_dict()
+    return {
+        "authenticated": True,
+        "actor": identity.actor,
+        "email": None,
+        "roles": list(identity.roles),
+        "scopes": list(identity.scopes),
+        "auth_method": identity.auth_method,
+        "provider": identity.issuer or identity.auth_method,
+        "issuer": identity.issuer,
+        "is_service_identity": identity.is_service_identity,
+        "expires_at": None,
+        "csrf_token": None,
+    }
+
+
+@app.post("/auth/logout")
+def auth_logout(request: Request, response: Response) -> dict:
+    """Terminate the current server-side browser session and clear session/CSRF cookies."""
+    from auth.browser_session import CSRF_HEADER_NAME, verify_csrf_token
+
+    session_id = request.cookies.get(SESSION_COOKIE_NAME)
+    active_session = browser_session_store.get_session(session_id) if session_id else None
+    if active_session is not None:
+        supplied_csrf = request.headers.get(CSRF_HEADER_NAME)
+        if not verify_csrf_token(active_session.csrf_token, supplied_csrf):
+            log_security_decision(
+                logger=logger,
+                outcome="DENY",
+                reason_code="DENY:CSRF_INVALID",
+                policy_reference="/auth/logout",
+                actor_reference=active_session.actor,
+                correlation_id=getattr(request.state, "request_id", None),
+            )
+            raise HTTPException(status_code=403, detail="DENY:CSRF_INVALID")
+    revoked = False
+    if session_id:
+        revoked = browser_session_store.revoke_session(session_id)
+    _clear_browser_session_cookies(response)
+    log_security_decision(
+        logger=logger,
+        outcome="ALLOW",
+        reason_code="ALLOW:SESSION_LOGOUT",
+        policy_reference="/auth/logout",
+        actor_reference=active_session.actor if active_session else "anonymous",
+        correlation_id=getattr(request.state, "request_id", None),
+    )
+    cfg = get_sso_config()
+    return {
+        "logged_out": True,
+        "session_revoked": revoked,
+        "sso_logout_url": cfg["logout_url"],
+    }
+
+
+# ---------------------------------------------------------------------------
 # Health / readiness
 # ---------------------------------------------------------------------------
 
@@ -2849,7 +3122,7 @@ def request_capability_access(
     identity: AuthIdentity = Depends(get_identity),
 ) -> AccessContract:
     """Steps 4 & 5: Request capability access authorization based on identity, roles & purpose."""
-    if os.environ.get("ENVIRONMENT", "").lower() in ("production", "prod") and not identity.is_tantra_verified:
+    if is_production_env() and not identity.is_tantra_verified:
         raise HTTPException(
             status_code=403,
             detail="Production capability access requires a cryptographically verified TANTRA RS256 identity.",
@@ -2878,7 +3151,7 @@ def retrieve_capability_data(
     identity: AuthIdentity = Depends(get_identity),
 ) -> CapabilityRetrieveResponse:
     """Steps 6, 7 & 8: Authorized data retrieval via canonical TANTRA capability access path."""
-    if os.environ.get("ENVIRONMENT", "").lower() in ("production", "prod") and not identity.is_tantra_verified:
+    if is_production_env() and not identity.is_tantra_verified:
         raise HTTPException(
             status_code=403,
             detail="Production capability access requires a cryptographically verified TANTRA RS256 identity.",
@@ -4837,6 +5110,8 @@ def list_live_feed_datasets(
             "record_count": len(cyclone_observation_service.list(CYCLONE_DATASETS["cones"], limit=1000)),
         },
     ]
+    for dataset_entry in datasets:
+        dataset_entry.update(classify_live_dataset(dataset_entry))
     return {"count": len(datasets), "datasets": datasets, "note": "Includes live feeds, imagery services, and explicitly labeled static source snapshots. Static datasets are not live feeds."}
 
 

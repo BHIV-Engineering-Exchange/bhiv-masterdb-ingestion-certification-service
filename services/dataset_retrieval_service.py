@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
 from models import KnowledgePackage, PackageStatus, RetrievalEvidence, RetrievalStatus
+from services.dataset_availability import classify_package_availability
 from services.package_registry_service import PackageNotFoundError, PackageRegistryService
 from services.knowledge_object_service import KnowledgeObjectService
 from services.retrieval_readiness_service import RetrievalReadinessService
@@ -298,6 +299,17 @@ class DatasetRetrievalService:
 
 
     def _to_dataset_summary(self, package: Any) -> Dict[str, Any]:
+        retrieval_status = None
+        try:
+            ev = self.retrieval_readiness_service.get_latest(package.package_id)
+            if ev:
+                retrieval_status = ev.status.value
+        except Exception:
+            pass
+        availability = classify_package_availability(
+            package_status=package.status.value,
+            retrieval_status=retrieval_status,
+        )
         return {
             "dataset_id": package.dataset_id,
             "package_id": package.package_id,
@@ -308,6 +320,12 @@ class DatasetRetrievalService:
             "status": package.status.value,
             "owner": package.owner,
             "created_at": package.created_at,
+            "availability_status": availability["availability_status"],
+            "availability_label": availability["availability_label"],
+            "can_preview": availability["can_preview"],
+            "can_query": availability["can_query"],
+            "can_download": availability["can_download"],
+            "can_stream": availability["can_stream"],
         }
 
     def _to_dataset_detail(self, package: Any) -> Dict[str, Any]:
@@ -319,12 +337,18 @@ class DatasetRetrievalService:
         except Exception:
             pass
         retrieval_evidence = None
+        retrieval_status = None
         try:
             ev = self.retrieval_readiness_service.get_latest(package.package_id)
             if ev:
                 retrieval_evidence = ev.model_dump(mode="json")
+                retrieval_status = ev.status.value
         except Exception:
             pass
+        availability = classify_package_availability(
+            package_status=package.status.value,
+            retrieval_status=retrieval_status,
+        )
         return {
             "dataset_id": package.dataset_id,
             "package_id": package.package_id,
@@ -340,6 +364,12 @@ class DatasetRetrievalService:
             "history": [t.model_dump(mode="json") for t in package.history],
             "knowledge_object": knowledge_object,
             "retrieval_evidence": retrieval_evidence,
+            "availability_status": availability["availability_status"],
+            "availability_label": availability["availability_label"],
+            "can_preview": availability["can_preview"],
+            "can_query": availability["can_query"],
+            "can_download": availability["can_download"],
+            "can_stream": availability["can_stream"],
         }
 
     def _resolve_access_policy(

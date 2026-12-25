@@ -6,6 +6,12 @@ from typing import Dict, Optional, Tuple
 from fastapi import Depends, HTTPException, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
+from auth.browser_session import (
+    CSRF_HEADER_NAME,
+    SESSION_COOKIE_NAME,
+    UNSAFE_HTTP_METHODS,
+    verify_csrf_token,
+)
 from auth.models import AuthIdentity, find_privileged_roles
 from services.vajra.schema import is_production_env
 from auth.sarathi_registry import POLICY_OPERATION_MAP, SarathiAuthorizationError
@@ -184,6 +190,46 @@ def build_identity_dependency(auth_service: AuthService):
                 path = "auth.get_identity"
 
         if credentials is None:
+            session_id = request.cookies.get(SESSION_COOKIE_NAME) if request is not None else None
+            if session_id:
+                import main
+                session_store = getattr(main, "browser_session_store", None)
+                session = session_store.get_session(session_id) if session_store is not None else None
+                if session is None:
+                    log_security_decision(
+                        logger=logger,
+                        outcome="DENY",
+                        reason_code="DENY:SESSION_EXPIRED_OR_INVALID",
+                        policy_reference=path,
+                        actor_reference="anonymous",
+                        correlation_id=cid,
+                    )
+                    raise HTTPException(status_code=401, detail="DENY:SESSION_EXPIRED_OR_INVALID")
+                method = (getattr(request, "method", "GET") or "GET").upper()
+                if method in UNSAFE_HTTP_METHODS:
+                    supplied_csrf = request.headers.get(CSRF_HEADER_NAME)
+                    if not verify_csrf_token(session.csrf_token, supplied_csrf):
+                        log_security_decision(
+                            logger=logger,
+                            outcome="DENY",
+                            reason_code="DENY:CSRF_INVALID",
+                            policy_reference=path,
+                            actor_reference=session.actor,
+                            correlation_id=cid,
+                        )
+                        raise HTTPException(status_code=403, detail="DENY:CSRF_INVALID")
+                identity = session.to_identity()
+                request.state._decoded_identity = identity
+                request.state._browser_session = session
+                log_security_decision(
+                    logger=logger,
+                    outcome="ALLOW",
+                    reason_code="ALLOW:VERIFIED_SSO_SESSION",
+                    policy_reference=path,
+                    actor_reference=identity.actor,
+                    correlation_id=cid,
+                )
+                return identity
             log_security_decision(
                 logger=logger,
                 outcome="DENY",

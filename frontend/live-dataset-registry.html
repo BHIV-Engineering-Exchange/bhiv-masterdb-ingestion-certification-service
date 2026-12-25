@@ -5,71 +5,387 @@
     <meta name="viewport" content="width=device-width,initial-scale=1">
     <title>MASTERDB Dataset Registry</title>
     <style>
-      body{font:15px system-ui;margin:20px;color:#152235}header{display:flex;gap:10px;align-items:center;flex-wrap:wrap}input{padding:8px;min-width:300px}button{padding:8px 12px;margin:3px}#status{margin:12px 0}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px}.card{border:1px solid #ccd6df;border-radius:8px;padding:14px}.live{color:#087443;font-weight:700}table{width:100%;border-collapse:collapse;margin-top:18px}td,th{border-bottom:1px solid #d9e1e8;padding:7px;text-align:left;font-size:13px;vertical-align:top}
+      :root{--ink:#152235;--muted:#526277;--line:#d5dee7;--bg:#f6f8fb;--card:#fff;--ok:#087443;--ok-bg:#e7f6ee;--meta:#1d4ed8;--meta-bg:#e8f0fe;--warn:#9a5b00;--warn-bg:#fef4e2;--err:#b42318;--err-bg:#fdecec;--brand:#0f4c81}
+      *{box-sizing:border-box}
+      body{font:14px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;margin:0;color:var(--ink);background:var(--bg)}
+      header{background:var(--card);border-bottom:1px solid var(--line);padding:14px 24px;display:flex;gap:12px;align-items:center;flex-wrap:wrap;justify-content:space-between}
+      .brand{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+      .brand h1{font-size:18px;margin:0}
+      .brand a{color:var(--brand);text-decoration:none;font-size:13px}
+      .auth-bar{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+      .user-pill{background:var(--bg);border:1px solid var(--line);border-radius:999px;padding:4px 12px;font-size:13px;color:var(--ink)}
+      button,.btn{font:inherit;padding:7px 13px;border-radius:6px;border:1px solid var(--line);background:var(--card);color:var(--ink);cursor:pointer;text-decoration:none;display:inline-flex;align-items:center;gap:6px}
+      button:disabled{opacity:.5;cursor:not-allowed}
+      .btn-primary{background:var(--brand);border-color:var(--brand);color:#fff;font-weight:600}
+      main{max-width:1320px;margin:0 auto;padding:20px 24px 40px}
+      .banner{border:1px solid var(--line);border-radius:8px;padding:12px 14px;background:var(--card);margin-bottom:14px;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
+      .banner.error{background:var(--err-bg);border-color:#f3c0bc;color:var(--err)}
+      .banner.warn{background:var(--warn-bg);border-color:#f4d399;color:var(--warn)}
+      .controls{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:16px}
+      .controls input,.controls select{font:inherit;padding:8px 10px;border:1px solid var(--line);border-radius:6px;background:var(--card);color:var(--ink)}
+      .controls input{min-width:260px;flex:1}
+      .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:14px}
+      .card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:15px;display:flex;flex-direction:column;gap:8px}
+      .card h2{font-size:16px;margin:0}
+      .meta-id{font-family:ui-monospace,Consolas,monospace;font-size:12px;color:var(--muted);word-break:break-all}
+      .badges{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+      .badge{font-size:11px;font-weight:700;padding:2px 8px;border-radius:999px;letter-spacing:.02em;text-transform:uppercase}
+      .badge-available{background:var(--ok-bg);color:var(--ok)}
+      .badge-metadata{background:var(--meta-bg);color:var(--meta)}
+      .badge-restricted{background:var(--err-bg);color:var(--err)}
+      .badge-unavailable{background:var(--warn-bg);color:var(--warn)}
+      .badge-neutral{background:var(--bg);color:var(--muted);border:1px solid var(--line)}
+      .card p{margin:0;color:var(--muted);font-size:13px}
+      .card-actions{display:flex;gap:6px;flex-wrap:wrap;margin-top:auto;padding-top:6px}
+      .card-actions button{font-size:12px;padding:5px 10px}
+      .panel{background:var(--card);border:1px solid var(--line);border-radius:10px;margin-top:20px;overflow:auto}
+      table{width:100%;border-collapse:collapse}
+      td,th{border-bottom:1px solid var(--line);padding:9px 12px;text-align:left;font-size:13px;vertical-align:top}
+      th{background:var(--bg);font-weight:600}
+      pre{margin:0;white-space:pre-wrap;word-break:break-word;font-size:12px;max-height:220px;overflow:auto}
+      .hidden{display:none!important}
     </style>
   </head>
   <body>
     <header>
-      <h1>Dataset Registry</h1>
-      <label>MASTERDB API <input id="api"></label>
-      <label>Bearer token <input id="token" type="password" autocomplete="off"></label>
-      <button id="refresh">Refresh</button>
+      <div class="brand">
+        <h1>MASTERDB Dataset Registry</h1>
+        <a href="/earthquakes/map">Earthquake Map</a>
+      </div>
+      <div class="auth-bar">
+        <span id="user-pill" class="user-pill hidden"></span>
+        <button id="login-btn" class="btn-primary hidden">Sign in with company account</button>
+        <button id="refresh" class="hidden">Refresh</button>
+        <button id="logout-btn" class="hidden">Sign out</button>
+      </div>
     </header>
-    <p id="status">Enter a bearer token, then refresh.</p>
-    <div id="datasets" class="grid"></div>
-    <table>
-      <thead><tr><th>Dataset</th><th>Latest record</th><th>Fields</th></tr></thead>
-      <tbody id="observations"></tbody>
-    </table>
+    <main>
+      <div id="status" class="banner" role="status">Checking company session…</div>
+      <section id="signed-out-panel" class="banner hidden">
+        <div>
+          <strong>Sign in required.</strong> Use your company account to discover datasets, check backend availability, and access authorized records. No manual token handling is required.
+        </div>
+        <button id="cta-login-btn" class="btn-primary">Sign in with company account</button>
+      </section>
+      <div id="controls" class="controls hidden">
+        <input id="search" type="search" placeholder="Search datasets by name, ID, or source…">
+        <select id="availability-filter" aria-label="Filter by availability">
+          <option value="ALL">All availability states</option>
+          <option value="DATA_AVAILABLE">Data available</option>
+          <option value="METADATA_ONLY">Metadata only</option>
+          <option value="RETRIEVAL_UNAVAILABLE">Retrieval unavailable</option>
+          <option value="ACCESS_RESTRICTED">Access restricted</option>
+        </select>
+      </div>
+      <div id="datasets" class="grid"></div>
+      <div id="preview-panel" class="panel hidden">
+        <table>
+          <thead><tr><th>Dataset</th><th>Preview / Metadata Record</th><th>Fields</th></tr></thead>
+          <tbody id="observations"></tbody>
+        </table>
+      </div>
+    </main>
     <script>
-      const api=document.getElementById('api');
-      const token=document.getElementById('token');
-      const status=document.getElementById('status');
-      const datasets=document.getElementById('datasets');
-      const observations=document.getElementById('observations');
-      api.value=location.origin;
-      const esc=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-      const headers=()=>({Authorization:'Bearer '+token.value});
+      const apiBase = location.origin.replace(/\/$/, '');
+      const statusEl = document.getElementById('status');
+      const signedOutPanel = document.getElementById('signed-out-panel');
+      const controlsEl = document.getElementById('controls');
+      const datasetsEl = document.getElementById('datasets');
+      const observationsEl = document.getElementById('observations');
+      const previewPanel = document.getElementById('preview-panel');
+      const userPill = document.getElementById('user-pill');
+      const loginBtn = document.getElementById('login-btn');
+      const ctaLoginBtn = document.getElementById('cta-login-btn');
+      const logoutBtn = document.getElementById('logout-btn');
+      const refreshBtn = document.getElementById('refresh');
+      const searchEl = document.getElementById('search');
+      const filterEl = document.getElementById('availability-filter');
 
-      async function load(){
-        status.textContent='Loading dataset registry…';
-        datasets.innerHTML='';
-        observations.innerHTML='';
-        try{
-          const registry=await fetch(api.value.replace(/\/$/,'')+'/live-datasets',{headers:headers()});
-          if(!registry.ok)throw Error('Registry API returned '+registry.status);
-          const data=await registry.json();
-          for(const d of data.datasets){
-            const endpoint=d.observation_endpoint||d.feature_endpoint||d.attribute_endpoint||d.manifest_endpoint;
-            datasets.insertAdjacentHTML('beforeend',`<section class="card"><div class="live">${esc(d.status)}</div><h2>${esc(d.name)}</h2><div>${esc(d.dataset_id)}</div><p>Source: ${esc(d.source)}<br>Mode: ${esc(d.data_mode||'LIVE_FEED')}<br>Stored records: ${esc(d.record_count)}${d.attribution?`<br>Attribution: ${esc(d.attribution)}`:''}</p>${endpoint?`<button data-endpoint="${esc(endpoint)}" data-name="${esc(d.name)}">Load records or manifest</button>`:''}${d.verification_endpoint?`<button data-verify="${esc(d.verification_endpoint)}" data-name="${esc(d.name)}">Verify service</button>`:''}${d.media_endpoint?`<button data-endpoint="${esc(d.media_endpoint)}" data-name="${esc(d.name)} media references">Load media references</button>`:''}</section>`);
+      let ssoStatus = null;
+      let currentSession = null;
+      let allDatasets = [];
+
+      const esc = x => String(x ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+
+      function getCookie(name) {
+        const prefix = name + '=';
+        return document.cookie.split(';').map(s => s.trim()).find(s => s.startsWith(prefix))?.slice(prefix.length) || '';
+      }
+
+      function setBanner(text, kind) {
+        statusEl.textContent = text;
+        statusEl.className = 'banner' + (kind ? ' ' + kind : '');
+      }
+
+      function readAuthErrorFromUrl() {
+        const params = new URLSearchParams(location.search);
+        const err = params.get('auth_error');
+        if (!err) return null;
+        params.delete('auth_error');
+        const cleaned = params.toString();
+        history.replaceState({}, '', location.pathname + (cleaned ? '?' + cleaned : ''));
+        if (err === 'cancelled_or_denied') return 'Company sign-in was cancelled or denied.';
+        if (err === 'sso_unavailable') return 'Company SSO is currently unavailable in this environment.';
+        return 'Authentication failed. Please try signing in again.';
+      }
+
+      function startCompanyLogin() {
+        if (!ssoStatus || !ssoStatus.configured || !ssoStatus.login_endpoint) {
+          setBanner('Company SSO is not configured in this environment. Contact the platform administrator.', 'warn');
+          return;
+        }
+        const next = location.pathname + location.search;
+        location.assign(`${apiBase}${ssoStatus.login_endpoint}?next=${encodeURIComponent(next)}`);
+      }
+
+      async function apiFetch(path, options = {}) {
+        const method = (options.method || 'GET').toUpperCase();
+        const headers = Object.assign({'Accept': 'application/json'}, options.headers || {});
+        if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(method)) {
+          const csrf = (currentSession && currentSession.csrf_token) || getCookie('masterdb_csrf');
+          if (csrf) headers['X-CSRF-Token'] = csrf;
+        }
+        const response = await fetch(apiBase + path, Object.assign({credentials: 'same-origin', headers}, options));
+        if (response.status === 401) {
+          showSignedOut('Your session has expired or is missing. Sign in with your company account to continue.');
+          throw new Error('Authentication required (HTTP 401).');
+        }
+        return response;
+      }
+
+      function showSignedOut(message, kind) {
+        currentSession = null;
+        allDatasets = [];
+        datasetsEl.innerHTML = '';
+        observationsEl.innerHTML = '';
+        previewPanel.classList.add('hidden');
+        controlsEl.classList.add('hidden');
+        userPill.classList.add('hidden');
+        logoutBtn.classList.add('hidden');
+        refreshBtn.classList.add('hidden');
+        loginBtn.classList.remove('hidden');
+        signedOutPanel.classList.remove('hidden');
+        const configured = Boolean(ssoStatus && ssoStatus.configured);
+        loginBtn.disabled = !configured;
+        ctaLoginBtn.disabled = !configured;
+        if (message) {
+          setBanner(message, kind || (configured ? '' : 'warn'));
+        } else if (!configured) {
+          setBanner('Company SSO is not configured in this environment (PRAVESH_AUTH_API_URL / AUTH_SSO_LOGIN_URL).', 'warn');
+        }
+      }
+
+      function showSignedIn(session) {
+        currentSession = session;
+        const rolesText = Array.isArray(session.roles) && session.roles.length ? session.roles.join(', ') : 'viewer';
+        userPill.textContent = `${session.actor} (${rolesText})`;
+        userPill.classList.remove('hidden');
+        logoutBtn.classList.remove('hidden');
+        refreshBtn.classList.remove('hidden');
+        loginBtn.classList.add('hidden');
+        signedOutPanel.classList.add('hidden');
+        controlsEl.classList.remove('hidden');
+      }
+
+      function badgeClassFor(availabilityStatus) {
+        if (availabilityStatus === 'DATA_AVAILABLE') return 'badge-available';
+        if (availabilityStatus === 'METADATA_ONLY') return 'badge-metadata';
+        if (availabilityStatus === 'ACCESS_RESTRICTED') return 'badge-restricted';
+        return 'badge-unavailable';
+      }
+
+      function deriveAvailability(d) {
+        if (d.availability_status && d.availability_label) {
+          return {
+            status: d.availability_status,
+            label: d.availability_label,
+            canPreview: Boolean(d.can_preview),
+            canDownload: Boolean(d.can_download),
+          };
+        }
+        const hasRecords = Number(d.record_count || 0) > 0;
+        if (hasRecords) return {status: 'DATA_AVAILABLE', label: 'Data available', canPreview: true, canDownload: true};
+        if (d.manifest_endpoint) return {status: 'METADATA_ONLY', label: 'Metadata only', canPreview: false, canDownload: false};
+        return {status: 'RETRIEVAL_UNAVAILABLE', label: 'Retrieval unavailable', canPreview: false, canDownload: false};
+      }
+
+      function renderDatasets() {
+        const q = (searchEl.value || '').trim().toLowerCase();
+        const f = filterEl.value;
+        const filtered = allDatasets.filter(d => {
+          const av = deriveAvailability(d);
+          if (f !== 'ALL' && av.status !== f) return false;
+          if (!q) return true;
+          return [d.name, d.dataset_id, d.source, d.status, av.label].some(v => String(v || '').toLowerCase().includes(q));
+        });
+        datasetsEl.innerHTML = '';
+        if (!filtered.length) {
+          datasetsEl.innerHTML = '<div class="banner">No datasets match the current search or availability filter.</div>';
+          return;
+        }
+        for (const d of filtered) {
+          const av = deriveAvailability(d);
+          const endpoint = d.observation_endpoint || d.feature_endpoint || d.attribute_endpoint || d.manifest_endpoint;
+          const canLoadData = av.canPreview && Boolean(endpoint);
+          const canDownloadData = av.canDownload && Boolean(d.observation_endpoint || d.feature_endpoint || d.attribute_endpoint || d.event_endpoint);
+          const hasManifestOnly = Boolean(d.manifest_endpoint) && !av.canDownload;
+          datasetsEl.insertAdjacentHTML('beforeend', `
+            <section class="card">
+              <div class="badges">
+                <span class="badge ${badgeClassFor(av.status)}">${esc(av.label)}</span>
+                <span class="badge badge-neutral">${esc(d.status)}</span>
+              </div>
+              <h2>${esc(d.name)}</h2>
+              <div class="meta-id">${esc(d.dataset_id)}</div>
+              <p>
+                Source: ${esc(d.source)}<br>
+                Mode: ${esc(d.data_mode || 'LIVE_FEED')}<br>
+                Stored records: ${esc(d.record_count)}
+                ${d.attribution ? `<br>Attribution: ${esc(d.attribution)}` : ''}
+                ${av.status === 'METADATA_ONLY' ? '<br><em>Metadata only — no retrievable records are stored here.</em>' : ''}
+              </p>
+              <div class="card-actions">
+                ${canLoadData ? `<button data-preview="${esc(endpoint)}" data-name="${esc(d.name)}">Preview record</button>` : ''}
+                ${hasManifestOnly ? `<button data-preview="${esc(d.manifest_endpoint)}" data-name="${esc(d.name)} manifest">View manifest</button>` : ''}
+                ${canDownloadData ? `<button data-download="${esc(d.observation_endpoint || d.feature_endpoint || d.attribute_endpoint || d.event_endpoint)}" data-id="${esc(d.dataset_id)}">Download JSON</button>` : ''}
+                ${d.media_endpoint ? `<button data-preview="${esc(d.media_endpoint)}" data-name="${esc(d.name)} media references">Load media references</button>` : ''}
+                ${d.verification_endpoint ? `<button data-verify="${esc(d.verification_endpoint)}" data-name="${esc(d.name)}">Verify service</button>` : ''}
+              </div>
+            </section>
+          `);
+        }
+        datasetsEl.querySelectorAll('[data-preview]').forEach(b => b.onclick = () => loadPreview(b.dataset.preview, b.dataset.name));
+        datasetsEl.querySelectorAll('[data-download]').forEach(b => b.onclick = () => downloadJson(b.dataset.download, b.dataset.id));
+        datasetsEl.querySelectorAll('[data-verify]').forEach(b => b.onclick = () => verifyService(b.dataset.verify, b.dataset.name));
+      }
+
+      async function loadDatasets() {
+        setBanner('Loading dataset registry…');
+        try {
+          const registry = await apiFetch('/live-datasets');
+          if (registry.status === 403) {
+            setBanner('Access denied (HTTP 403): your account does not have permission to view this registry.', 'error');
+            return;
           }
-          document.querySelectorAll('[data-endpoint]').forEach(b=>b.onclick=()=>loadObservation(b.dataset.endpoint,b.dataset.name));
-          document.querySelectorAll('[data-verify]').forEach(b=>b.onclick=()=>verifyService(b.dataset.verify,b.dataset.name));
-          status.textContent=`${data.count} datasets loaded. Status and data mode distinguish live feeds from static snapshots.`;
-        }catch(e){status.textContent=e.message}
+          if (!registry.ok) throw Error('Registry API returned ' + registry.status);
+          const data = await registry.json();
+          allDatasets = Array.isArray(data.datasets) ? data.datasets : [];
+          renderDatasets();
+          setBanner(`${data.count} datasets loaded. Status and data mode distinguish live feeds from static snapshots.`);
+        } catch (e) {
+          if (!currentSession) return;
+          setBanner(e.message, 'error');
+        }
       }
 
-      async function loadObservation(endpoint,name){
-        try{
-          const response=await fetch(api.value.replace(/\/$/,'')+endpoint+'?limit=1',{headers:headers()});
-          if(!response.ok)throw Error(name+' API returned '+response.status);
-          const result=await response.json();
-          const items=result.observations||result.features||result.attributes||result.media_references;
-          const row=Array.isArray(items)?items[0]:result;
-          observations.insertAdjacentHTML('beforeend',`<tr><td>${esc(name)}</td><td>${esc(JSON.stringify(row||{}))}</td><td>${esc(Object.keys(row||{}).join(', '))}</td></tr>`);
-        }catch(e){status.textContent=e.message}
+      async function loadPreview(endpoint, name) {
+        try {
+          const sep = endpoint.includes('?') ? '&' : '?';
+          const response = await apiFetch(endpoint + sep + 'limit=1');
+          if (response.status === 403) {
+            setBanner(`Access restricted (HTTP 403) for ${name}.`, 'error');
+            return;
+          }
+          if (!response.ok) throw Error(name + ' API returned ' + response.status);
+          const result = await response.json();
+          const items = result.observations || result.features || result.attributes || result.media_references;
+          const row = Array.isArray(items) ? items[0] : result;
+          previewPanel.classList.remove('hidden');
+          observationsEl.insertAdjacentHTML('afterbegin', `<tr><td>${esc(name)}</td><td><pre>${esc(JSON.stringify(row || {}, null, 2))}</pre></td><td>${esc(Object.keys(row || {}).join(', '))}</td></tr>`);
+          setBanner(`Loaded preview for ${name}.`);
+        } catch (e) {
+          if (!currentSession) return;
+          setBanner(e.message, 'error');
+        }
       }
 
-      async function verifyService(endpoint,name){
-        try{
-          const response=await fetch(api.value.replace(/\/$/,'')+endpoint,{method:'POST',headers:headers()});
-          const result=await response.json();
-          if(!response.ok)throw Error(result.error?.message||result.detail||name+' verification returned '+response.status);
-          status.textContent=name+' verification: '+result.status+(result.registry_readback?' (registry read-back confirmed)':'');
-        }catch(e){status.textContent=e.message}
+      async function downloadJson(endpoint, datasetId) {
+        try {
+          const sep = endpoint.includes('?') ? '&' : '?';
+          const response = await apiFetch(endpoint + sep + 'limit=100');
+          if (response.status === 403) {
+            setBanner(`Download denied (HTTP 403) for ${datasetId}.`, 'error');
+            return;
+          }
+          if (!response.ok) throw Error(datasetId + ' download returned ' + response.status);
+          const payload = await response.json();
+          const blob = new Blob([JSON.stringify(payload, null, 2)], {type: 'application/json'});
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = `${datasetId}.json`;
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          URL.revokeObjectURL(url);
+          setBanner(`Downloaded authorized JSON snapshot for ${datasetId}.`);
+        } catch (e) {
+          if (!currentSession) return;
+          setBanner(e.message, 'error');
+        }
       }
 
-      document.getElementById('refresh').onclick=load;
+      async function verifyService(endpoint, name) {
+        try {
+          const response = await apiFetch(endpoint, {method: 'POST'});
+          const result = await response.json().catch(() => ({}));
+          if (response.status === 403) {
+            setBanner(`Verification denied (HTTP 403): ${name} requires operator or admin authorization.`, 'error');
+            return;
+          }
+          if (!response.ok) throw Error(result.error?.message || result.detail || name + ' verification returned ' + response.status);
+          setBanner(name + ' verification: ' + result.status + (result.registry_readback ? ' (registry read-back confirmed)' : ''));
+        } catch (e) {
+          if (!currentSession) return;
+          setBanner(e.message, 'error');
+        }
+      }
+
+      async function logout() {
+        try {
+          const csrf = (currentSession && currentSession.csrf_token) || getCookie('masterdb_csrf');
+          const res = await fetch(apiBase + '/auth/logout', {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: csrf ? {'X-CSRF-Token': csrf} : {},
+          });
+          const data = await res.json().catch(() => ({}));
+          showSignedOut('Signed out.');
+          if (data.sso_logout_url) {
+            location.assign(data.sso_logout_url);
+          }
+        } catch (e) {
+          showSignedOut('Session cleared locally.');
+        }
+      }
+
+      async function init() {
+        const authErr = readAuthErrorFromUrl();
+        try {
+          const statusRes = await fetch(apiBase + '/auth/sso/status', {credentials: 'same-origin'});
+          if (statusRes.ok) ssoStatus = await statusRes.json();
+        } catch (_) {}
+
+        try {
+          const sessionRes = await fetch(apiBase + '/auth/session', {credentials: 'same-origin'});
+          if (sessionRes.ok) {
+            const session = await sessionRes.json();
+            showSignedIn(session);
+            await loadDatasets();
+            return;
+          }
+        } catch (_) {}
+
+        showSignedOut(authErr || null, authErr ? 'error' : undefined);
+      }
+
+      loginBtn.onclick = startCompanyLogin;
+      ctaLoginBtn.onclick = startCompanyLogin;
+      logoutBtn.onclick = logout;
+      refreshBtn.onclick = loadDatasets;
+      searchEl.oninput = renderDatasets;
+      filterEl.onchange = renderDatasets;
+      init();
     </script>
   </body>
 </html>

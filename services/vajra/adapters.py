@@ -58,6 +58,7 @@ class HttpPraveshSSOAdapter(PraveshSSOAdapter):
         auth_api_url: Optional[str] = None,
         timeout_seconds: float = 5.0,
         transport: Optional[httpx.BaseTransport] = None,
+        required_app: Optional[str] = "vajra",
     ) -> None:
         raw_url = (
             auth_api_url
@@ -68,6 +69,7 @@ class HttpPraveshSSOAdapter(PraveshSSOAdapter):
         self.auth_api_url = raw_url
         self.timeout_seconds = timeout_seconds
         self._transport = transport
+        self.required_app = required_app.strip() if isinstance(required_app, str) and required_app.strip() else None
 
     def verify_sso_assertion(self, assertion_token: str) -> Dict[str, Any]:
         if not self.auth_api_url:
@@ -113,8 +115,13 @@ class HttpPraveshSSOAdapter(PraveshSSOAdapter):
             raise VajraAuthenticationError("Pravesh SSO guest sessions are not permitted.")
 
         allowed_apps = user.get("allowedApps")
-        if not isinstance(allowed_apps, list) or "vajra" not in allowed_apps:
-            raise VajraAuthenticationError("Pravesh SSO user is not authorized for 'vajra'.")
+        if self.required_app:
+            if not isinstance(allowed_apps, list) or self.required_app not in allowed_apps:
+                raise VajraAuthenticationError(
+                    f"Pravesh SSO user is not authorized for '{self.required_app}'."
+                )
+        elif not isinstance(allowed_apps, list):
+            allowed_apps = []
 
         raw_roles = user.get("roles")
         roles = [str(r) for r in raw_roles if r is not None] if isinstance(raw_roles, list) else []
