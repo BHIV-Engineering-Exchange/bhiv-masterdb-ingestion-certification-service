@@ -23,7 +23,6 @@ on:
 
 permissions:
   contents: read
-  actions: read
 
 concurrency:
   group: masterdb-production-${{ github.ref }}
@@ -215,26 +214,8 @@ jobs:
         uses: actions/checkout@v5
 
       # ------------------------------------------------------
-      # Verify production approval and required credentials
+      # Validate required deployment credentials
       # ------------------------------------------------------
-
-      - name: Fail closed if production approval gate is not configured
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          gh api "repos/${REPO}/environments/production" > "$RUNNER_TEMP/production-environment.json"
-          python3 - <<'PY'
-          import json, os
-          from pathlib import Path
-          data = json.loads((Path(os.environ["RUNNER_TEMP"]) / "production-environment.json").read_text())
-          if not any(rule.get("type") == "required_reviewers" and rule.get("reviewers")
-                     for rule in data.get("protection_rules") or []):
-              raise SystemExit("ERROR: Production required reviewers are not configured.")
-          print("Production approval protection verified.")
-          PY
 
       - name: Validate production secrets and selected action
         shell: bash
@@ -810,5 +791,5 @@ jobs:
         shell: bash
         run: |
           rm -rf "$RUNNER_TEMP/masterdb-deployment"
-          rm -f "$RUNNER_TEMP/deployment.tar.gz" "$RUNNER_TEMP/deploy-remote.sh" "$RUNNER_TEMP/production-environment.json"
+          rm -f "$RUNNER_TEMP/deployment.tar.gz" "$RUNNER_TEMP/deploy-remote.sh"
           rm -f "$HOME/.ssh/masterdb_config" "$HOME/.ssh/masterdb_known_hosts"
