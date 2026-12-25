@@ -1,28 +1,58 @@
-name: MasterDB CI Build & Test
+name: MasterDB CI/CD - Production
 
 on:
+  push:
+    branches:
+      - main
+
   pull_request:
     branches:
       - main
 
-  push:
-    branches:
-      - main
+  workflow_dispatch:
+    inputs:
+      action:
+        description: Select production action
+        required: true
+        default: deploy
+        type: choice
+        options:
+          - deploy
+          - rollback
+
+      allow_migration_rollback:
+        description: Confirm database schema compatibility for rollback
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
 
 env:
   IMAGE_NAME: masterdb-ingestion-certification-service
+  DEPLOY_DIR: MASTERDB
+  CONTAINER_NAME: masterdb-api
+  POSTGRES_CONTAINER: masterdb-postgres
+  START_PORT: "30308"
 
 jobs:
+
+  # ==========================================================
+  # TEST APPLICATION
+  # ==========================================================
 
   test:
     name: Test Application
     runs-on: ubuntu-latest
 
+    if: |
+      github.event_name != 'workflow_dispatch' ||
+      inputs.action == 'deploy'
+
     steps:
-      - name: Checkout source
+
+      - name: Checkout repository
         uses: actions/checkout@v5
 
       - name: Setup Python
@@ -35,44 +65,696 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: Run tests
+      - name: Run application tests
         run: |
           pytest -q
 
+
+  # ==========================================================
+  # BUILD AND PUSH DOCKER IMAGE
+  # ==========================================================
+
   build:
-    name: Build and Push Docker Image (No Auto-Deploy)
+    name: Build and Push Docker Image
     runs-on: ubuntu-latest
+
     needs:
       - test
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+
+    if: |
+      github.ref == 'refs/heads/main' &&
+      (
+        github.event_name == 'push' ||
+        (
+          github.event_name == 'workflow_dispatch' &&
+          inputs.action == 'deploy'
+        )
+      )
 
     outputs:
-      image_digest: ${{ steps.push_versioned.outputs.image_digest }}
+      image_digest: ${{ steps.build_image.outputs.image_digest }}
 
     steps:
-      - name: Checkout source
+
+      - name: Checkout repository
         uses: actions/checkout@v5
 
       - name: Setup Docker Buildx
         uses: docker/setup-buildx-action@v3
 
-      - name: Login to DockerHub
+      - name: Login to Docker Hub
         uses: docker/login-action@v3
         with:
           username: ${{ secrets.DOCKER_USERNAME }}
           password: ${{ secrets.DOCKER_PASSWORD }}
 
-      - name: Build and push immutable image
-        id: push_versioned
+      - name: Build and push Docker image
+        id: docker_build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: |
+            ${{ secrets.DOCKER_USERNAME }}/${{ env.IMAGE_NAME }}:${{ github.sha }}
+            ${{ secrets.DOCKER_USERNAME }}/${{ env.IMAGE_NAME }}:latest
+
+      - name: Capture immutable image digest
+        id: build_image
+        env:
+          DOCKER_USERNAME: ${{ secrets.DOCKER_USERNAME }}
+          DIGEST: ${{ steps.docker_build.outputs.digest }}
+        shell: bash
         run: |
-          SHORT_SHA="${GITHUB_SHA::7}"
-          REPO_IMAGE="${{ secrets.DOCKER_USERNAME }}/${IMAGE_NAME}"
-          docker build \
-            -t "${REPO_IMAGE}:${SHORT_SHA}" \
-            -t "${REPO_IMAGE}:latest" \
-            .
-          docker push "${REPO_IMAGE}:${SHORT_SHA}"
-          docker push "${REPO_IMAGE}:latest"
-          DIGEST="$(docker inspect --format='{{index .RepoDigests 0}}' "${REPO_IMAGE}:${SHORT_SHA}")"
-          echo "image_digest=${DIGEST}" >> "$GITHUB_OUTPUT"
-          echo "Published immutable image digest: ${DIGEST}"
+          set -euo pipefail
+
+          if [[ ! "$DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]]; then
+            echo "ERROR: Invalid Docker image digest."
+            exit 1
+          fi
+
+          IMAGE_REF="${DOCKER_USERNAME}/${IMAGE_NAME}@${DIGEST}"
+
+          echo "image_digest=${IMAGE_REF}" >> "$GITHUB_OUTPUT"
+
+          echo "Docker image published successfully."
+          echo "Commit: ${GITHUB_SHA}"
+          echo "Digest: ${DIGEST}"
+
+
+  # ==========================================================
+  # PRODUCTION DEPLOYMENT AND ROLLBACK
+  # ==========================================================
+
+  production:
+    name: MasterDB Production Deployment
+    runs-on: ubuntu-latest
+
+    needs:
+      - test
+      - build
+
+    environment: production
+
+    concurrency:
+      group: masterdb-production-deploy
+      cancel-in-progress: false
+
+    if: |
+      always() &&
+      !cancelled() &&
+      github.ref == 'refs/heads/main' &&
+      (
+        (
+          github.event_name == 'workflow_dispatch' &&
+          inputs.action == 'rollback'
+        ) ||
+        (
+          needs.test.result == 'success' &&
+          needs.build.result == 'success'
+        )
+      )
+
+    steps:
+
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      # ------------------------------------------------------
+      # VERIFY PRODUCTION APPROVAL CONFIGURATION
+      # ------------------------------------------------------
+
+      - name: Verify production protection
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          gh api "repos/${REPO}/environments/production" \
+            > "$RUNNER_TEMP/production-environment.json"
+
+          python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          path = Path(os.environ["RUNNER_TEMP"])
+          data = json.loads(
+              (path / "production-environment.json").read_text()
+          )
+
+          rules = data.get("protection_rules") or []
+
+          if not any(
+              rule.get("type") == "required_reviewers"
+              and rule.get("reviewers")
+              for rule in rules
+          ):
+              raise SystemExit(
+                  "ERROR: Production required reviewers not configured."
+              )
+
+          print("Production approval protection verified.")
+          PY
+
+      # ------------------------------------------------------
+      # INSTALL SSH DEPENDENCIES
+      # ------------------------------------------------------
+
+      - name: Install SSH dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y sshpass
+
+      - name: Configure trusted SSH host
+        env:
+          VM_SSH_KNOWN_HOSTS: ${{ secrets.VM_SSH_KNOWN_HOSTS }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          if [ -z "$VM_SSH_KNOWN_HOSTS" ]; then
+            echo "ERROR: VM_SSH_KNOWN_HOSTS is missing."
+            exit 1
+          fi
+
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+
+          printf '%s\n' "$VM_SSH_KNOWN_HOSTS" \
+            > ~/.ssh/known_hosts
+
+          chmod 600 ~/.ssh/known_hosts
+
+      # ------------------------------------------------------
+      # CREATE PRODUCTION ENVIRONMENT
+      # ------------------------------------------------------
+
+      - name: Build and validate production environment
+        if: |
+          github.event_name != 'workflow_dispatch' ||
+          inputs.action == 'deploy'
+
+        env:
+          MASTERDB_ENV_FILE: ${{ secrets.MASTERDB_ENV_FILE }}
+          POSTGRES_PASSWORD: ${{ secrets.POSTGRES_PASSWORD }}
+
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+
+          python3 scripts/build_production_env.py .env.next
+
+          chmod 600 .env.next
+
+          echo "Production environment validated."
+
+      # ------------------------------------------------------
+      # PREPARE REMOTE DEPLOYMENT SCRIPT
+      # ------------------------------------------------------
+
+      - name: Prepare deployment script
+        shell: bash
+        run: |
+          cat > masterdb-deploy.sh <<'REMOTE_SCRIPT'
+          #!/usr/bin/env bash
+
+          set -Eeuo pipefail
+          umask 077
+
+          ACTION="${1:-deploy}"
+          TARGET_IMAGE="${2:-}"
+          ALLOW_ROLLBACK="${3:-false}"
+
+          DEPLOY_DIR="$HOME/MASTERDB"
+          CONTAINER_NAME="masterdb-api"
+          POSTGRES_CONTAINER="masterdb-postgres"
+
+          cd "$DEPLOY_DIR"
+
+          mkdir -p history
+          chmod 700 history
+
+          exec 9> .deployment.lock
+          flock -n 9 || {
+            echo "Another MasterDB deployment is running."
+            exit 1
+          }
+
+          BASE_COMPOSE="docker-compose.yml"
+          OVERRIDE_COMPOSE="docker-compose.release.yml"
+
+          # --------------------------------------------------
+          # VERIFY EXISTING DEPLOYMENT
+          # --------------------------------------------------
+
+          if [ ! -f "$BASE_COMPOSE" ]; then
+            echo "ERROR: Existing Compose file not found."
+            exit 1
+          fi
+
+          if [ ! -f .env ]; then
+            echo "ERROR: Existing production .env not found."
+            exit 1
+          fi
+
+          if ! docker inspect "$CONTAINER_NAME" \
+              >/dev/null 2>&1; then
+            echo "ERROR: Existing API container not found."
+            exit 1
+          fi
+
+          CURRENT_IMAGE_ID="$(docker inspect \
+            --format '{{.Image}}' "$CONTAINER_NAME")"
+
+          CURRENT_IMAGE_REF="$(docker inspect \
+            --format '{{.Config.Image}}' "$CONTAINER_NAME")"
+
+          export MASTERDB_PORT="$(docker inspect \
+            --format '{{(index (index .NetworkSettings.Ports "8000/tcp") 0).HostPort}}' \
+            "$CONTAINER_NAME")"
+
+          export DOCKER_USERNAME="${CURRENT_IMAGE_REF%%/*}"
+          export IMAGE_TAG="latest"
+
+          if [[ ! "$MASTERDB_PORT" =~ ^[0-9]+$ ]]; then
+            echo "ERROR: Cannot resolve existing API port."
+            exit 1
+          fi
+
+          echo "Existing API port: $MASTERDB_PORT"
+
+          # --------------------------------------------------
+          # COMPOSE HELPER
+          # --------------------------------------------------
+
+          compose() {
+            docker compose \
+              --env-file .env \
+              -f "$BASE_COMPOSE" \
+              -f "$OVERRIDE_COMPOSE" \
+              "$@"
+          }
+
+          write_override() {
+            local image="$1"
+
+            cat > "${OVERRIDE_COMPOSE}.tmp" <<EOF
+          services:
+            api:
+              image: "${image}"
+          EOF
+
+            mv "${OVERRIDE_COMPOSE}.tmp" "$OVERRIDE_COMPOSE"
+          }
+
+          # --------------------------------------------------
+          # HEALTH CHECK
+          # --------------------------------------------------
+
+          health_check() {
+            local status
+
+            for attempt in $(seq 1 40); do
+
+              status="$(docker inspect \
+                --format '{{.State.Health.Status}}' \
+                "$CONTAINER_NAME" 2>/dev/null || true)"
+
+              echo "Health check ${attempt}/40: ${status}"
+
+              if [ "$status" = "healthy" ] &&
+                 curl -fsS --max-time 5 \
+                   "http://127.0.0.1:${MASTERDB_PORT}/health" \
+                   >/dev/null &&
+                 curl -fsS --max-time 5 \
+                   "http://127.0.0.1:${MASTERDB_PORT}/ready" \
+                   >/dev/null; then
+
+                echo "API is healthy and ready."
+                return 0
+              fi
+
+              sleep 5
+
+            done
+
+            return 1
+          }
+
+          # --------------------------------------------------
+          # VERIFY POSTGRESQL WITHOUT RECREATING IT
+          # --------------------------------------------------
+
+          verify_postgres() {
+
+            PG_STATUS="$(docker inspect \
+              --format '{{.State.Health.Status}}' \
+              "$POSTGRES_CONTAINER" 2>/dev/null || true)"
+
+            if [ "$PG_STATUS" != "healthy" ]; then
+              echo "ERROR: PostgreSQL is not healthy."
+              exit 1
+            fi
+
+            echo "Existing PostgreSQL is healthy."
+          }
+
+          # --------------------------------------------------
+          # BACKUP CURRENT RELEASE
+          # --------------------------------------------------
+
+          backup_current_release() {
+
+            RELEASE_ID="$(date -u +%Y%m%d_%H%M%S)-$$"
+            SNAPSHOT="history/${RELEASE_ID}"
+
+            mkdir -p "$SNAPSHOT"
+
+            # Keep the current image locally for rollback.
+            docker tag "$CURRENT_IMAGE_ID" \
+              "masterdb-local-rollback:${RELEASE_ID}"
+
+            printf '%s\n' \
+              "masterdb-local-rollback:${RELEASE_ID}" \
+              > "$SNAPSHOT/image.ref"
+
+            printf '%s\n' "$CURRENT_IMAGE_ID" \
+              > "$SNAPSHOT/image.id"
+
+            cp .env "$SNAPSHOT/.env"
+            cp "$BASE_COMPOSE" "$SNAPSHOT/docker-compose.yml"
+
+            chmod 600 "$SNAPSHOT/.env"
+
+            if [ -f "$OVERRIDE_COMPOSE" ]; then
+              cp "$OVERRIDE_COMPOSE" \
+                "$SNAPSHOT/docker-compose.release.yml"
+            fi
+
+            printf '%s\n' "$SNAPSHOT" \
+              > history/previous_release.tmp
+
+            mv history/previous_release.tmp \
+              history/previous_release
+
+            echo "Previous release backed up."
+          }
+
+          # --------------------------------------------------
+          # RESTORE PREVIOUS RELEASE
+          # --------------------------------------------------
+
+          restore_release() {
+
+            local snapshot="$1"
+            local previous_image
+            local expected_id
+            local actual_id
+
+            previous_image="$(cat "$snapshot/image.ref")"
+            expected_id="$(cat "$snapshot/image.id")"
+
+            actual_id="$(docker image inspect \
+              --format '{{.Id}}' "$previous_image")"
+
+            if [ "$actual_id" != "$expected_id" ]; then
+              echo "ERROR: Rollback image identity mismatch."
+              return 1
+            fi
+
+            cp "$snapshot/.env" .env
+            chmod 600 .env
+
+            cp "$snapshot/docker-compose.yml" "$BASE_COMPOSE"
+
+            write_override "$previous_image"
+
+            compose config --quiet
+
+            compose up -d \
+              --no-deps \
+              --force-recreate \
+              --pull never \
+              api
+
+            health_check
+          }
+
+          # --------------------------------------------------
+          # DEPLOY
+          # --------------------------------------------------
+
+          deploy() {
+
+            if [[ ! "$TARGET_IMAGE" =~ ^[a-zA-Z0-9._/-]+@sha256:[a-f0-9]{64}$ ]]; then
+              echo "ERROR: Invalid immutable image reference."
+              exit 1
+            fi
+
+            if [ ! -s .env.next ]; then
+              echo "ERROR: Staged production environment missing."
+              exit 1
+            fi
+
+            verify_postgres
+
+            echo "Pulling new immutable Docker image."
+
+            docker pull "$TARGET_IMAGE"
+
+            backup_current_release
+
+            # Validate new Compose configuration before
+            # replacing the running API.
+            write_override "$TARGET_IMAGE"
+
+            if ! docker compose \
+              --env-file .env.next \
+              -f "$BASE_COMPOSE" \
+              -f "$OVERRIDE_COMPOSE" \
+              config --quiet; then
+
+              echo "ERROR: Invalid Compose configuration."
+
+              if [ -f "$SNAPSHOT/docker-compose.release.yml" ]; then
+                cp "$SNAPSHOT/docker-compose.release.yml" \
+                  "$OVERRIDE_COMPOSE"
+              else
+                rm -f "$OVERRIDE_COMPOSE"
+              fi
+
+              exit 1
+            fi
+
+            mv .env.next .env
+            chmod 600 .env
+
+            echo "Deploying new MasterDB API."
+
+            if compose up -d \
+                 --no-deps \
+                 --force-recreate \
+                 --pull never \
+                 api && health_check; then
+
+              echo "MASTERDB DEPLOYMENT SUCCESSFUL"
+              echo "Port: $MASTERDB_PORT"
+              echo "Image: $TARGET_IMAGE"
+
+              return 0
+            fi
+
+            echo "ERROR: Deployment failed."
+
+            compose ps || true
+
+            if [ "$ALLOW_ROLLBACK" = "true" ]; then
+
+              echo "Attempting approved automatic rollback."
+
+              if restore_release "$SNAPSHOT"; then
+                echo "Previous release restored successfully."
+              else
+                echo "CRITICAL: Rollback failed."
+              fi
+
+            else
+
+              echo "Automatic rollback withheld."
+              echo "Database schema compatibility must be verified."
+              echo "Use the approved manual rollback workflow."
+
+            fi
+
+            exit 1
+          }
+
+          # --------------------------------------------------
+          # MANUAL ROLLBACK
+          # --------------------------------------------------
+
+          rollback() {
+
+            if [ "$ALLOW_ROLLBACK" != "true" ]; then
+              echo "ERROR: Confirm schema compatibility first."
+              exit 1
+            fi
+
+            if [ ! -s history/previous_release ]; then
+              echo "ERROR: No previous release available."
+              exit 1
+            fi
+
+            PREVIOUS_SNAPSHOT="$(cat history/previous_release)"
+
+            if [[ ! "$PREVIOUS_SNAPSHOT" =~ ^history/[0-9]{8}_[0-9]{6}-[0-9]+$ ]]; then
+              echo "ERROR: Invalid rollback snapshot."
+              exit 1
+            fi
+
+            verify_postgres
+
+            restore_release "$PREVIOUS_SNAPSHOT"
+
+            echo "MASTERDB ROLLBACK SUCCESSFUL"
+          }
+
+          # --------------------------------------------------
+          # EXECUTE SELECTED ACTION
+          # --------------------------------------------------
+
+          case "$ACTION" in
+            deploy)
+              deploy
+              ;;
+            rollback)
+              rollback
+              ;;
+            *)
+              echo "ERROR: Unsupported deployment action."
+              exit 1
+              ;;
+          esac
+
+          REMOTE_SCRIPT
+
+          chmod 700 masterdb-deploy.sh
+
+          bash -n masterdb-deploy.sh
+
+      # ------------------------------------------------------
+      # COPY DEPLOYMENT FILES TO VM
+      # ------------------------------------------------------
+
+      - name: Copy deployment files
+        env:
+          SSHPASS: ${{ secrets.VM_PASSWORD }}
+          VM_USERNAME: ${{ secrets.VM_USERNAME }}
+          VM_IP: ${{ secrets.VM_IP }}
+          VM_PORT: ${{ secrets.VM_PORT }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          sshpass -e ssh \
+            -o StrictHostKeyChecking=yes \
+            -p "$VM_PORT" \
+            "$VM_USERNAME@$VM_IP" \
+            "mkdir -p '$DEPLOY_DIR/history'"
+
+          sshpass -e scp \
+            -o StrictHostKeyChecking=yes \
+            -P "$VM_PORT" \
+            masterdb-deploy.sh \
+            "$VM_USERNAME@$VM_IP:$DEPLOY_DIR/"
+
+          if [ -f .env.next ]; then
+
+            sshpass -e scp \
+              -o StrictHostKeyChecking=yes \
+              -P "$VM_PORT" \
+              .env.next \
+              "$VM_USERNAME@$VM_IP:$DEPLOY_DIR/"
+
+          fi
+
+      # ------------------------------------------------------
+      # LOGIN TO DOCKER HUB ON VM
+      # ------------------------------------------------------
+
+      - name: Docker Hub login on VM
+        env:
+          SSHPASS: ${{ secrets.VM_PASSWORD }}
+          VM_USERNAME: ${{ secrets.VM_USERNAME }}
+          VM_IP: ${{ secrets.VM_IP }}
+          VM_PORT: ${{ secrets.VM_PORT }}
+          DOCKER_USERNAME: ${{ secrets.DOCKER_USERNAME }}
+          DOCKER_PASSWORD: ${{ secrets.DOCKER_PASSWORD }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          [[ "$DOCKER_USERNAME" =~ ^[a-zA-Z0-9_-]+$ ]]
+
+          printf '%s' "$DOCKER_PASSWORD" | \
+            sshpass -e ssh \
+              -o StrictHostKeyChecking=yes \
+              -p "$VM_PORT" \
+              "$VM_USERNAME@$VM_IP" \
+              "docker login --username '$DOCKER_USERNAME' --password-stdin"
+
+      # ------------------------------------------------------
+      # EXECUTE DEPLOYMENT OR ROLLBACK
+      # ------------------------------------------------------
+
+      - name: Execute production action
+        env:
+          SSHPASS: ${{ secrets.VM_PASSWORD }}
+          VM_USERNAME: ${{ secrets.VM_USERNAME }}
+          VM_IP: ${{ secrets.VM_IP }}
+          VM_PORT: ${{ secrets.VM_PORT }}
+          IMAGE_DIGEST: ${{ needs.build.outputs.image_digest }}
+          REQUESTED_ACTION: ${{ inputs.action }}
+          ALLOW_ROLLBACK: ${{ inputs.allow_migration_rollback }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          ACTION="${REQUESTED_ACTION:-deploy}"
+          ALLOW="${ALLOW_ROLLBACK:-false}"
+
+          if [ "$ACTION" = "deploy" ]; then
+
+            [[ "$IMAGE_DIGEST" =~ ^[a-zA-Z0-9._/-]+@sha256:[a-f0-9]{64}$ ]]
+
+          elif [ "$ACTION" = "rollback" ]; then
+
+            IMAGE_DIGEST=""
+
+          else
+
+            echo "ERROR: Invalid action."
+            exit 1
+
+          fi
+
+          [[ "$ALLOW" =~ ^(true|false)$ ]]
+
+          sshpass -e ssh \
+            -o StrictHostKeyChecking=yes \
+            -p "$VM_PORT" \
+            "$VM_USERNAME@$VM_IP" \
+            "bash '$DEPLOY_DIR/masterdb-deploy.sh' '$ACTION' '$IMAGE_DIGEST' '$ALLOW'"
+
+      # ------------------------------------------------------
+      # CLEANUP
+      # ------------------------------------------------------
+
+      - name: Cleanup runner files
+        if: always()
+        run: |
+          rm -f .env.next
+          rm -f masterdb-deploy.sh
