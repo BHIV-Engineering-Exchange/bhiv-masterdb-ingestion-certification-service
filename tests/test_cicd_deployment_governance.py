@@ -166,10 +166,34 @@ class TestUnifiedGovernance(unittest.TestCase):
         self.assertLess(validate, names.index("Install deployment tools (sshpass)"))
         self.assertLess(validate, names.index("Deploy MasterDB to VM"))
         self.assertLess(validate, names.index("Create production environment"))
-        self.assertIn("StrictHostKeyChecking yes", steps[names.index("Configure SSH connection")]["run"])
+        self.assertIn("StrictHostKeyChecking accept-new", steps[names.index("Configure SSH connection")]["run"])
+        self.assertNotIn("VM_SSH_KNOWN_HOSTS", yaml.safe_dump(job))
         self.assertIn("deploy-remote.sh", steps[names.index("Deploy MasterDB to VM")]["run"])
         self.assertNotIn("scripts/vm_deploy_rollback.sh", yaml.safe_dump(job))
         self.assertIn("umask 077", remote_script())
+
+    @unittest.skipUnless(shutil.which("ssh"), "OpenSSH needed")
+    def test_ssh_configuration_without_known_hosts_secret(self):
+        job = read_workflow()["jobs"]["deploy"]
+        step = next(s for s in job["steps"] if s.get("name") == "Configure SSH connection")
+        with tempfile.TemporaryDirectory() as home:
+            env = dict(os.environ, HOME=home, VM_IP="example.invalid",
+                       VM_PORT="2222", VM_USERNAME="test")
+            env.pop("VM_SSH_KNOWN_HOSTS", None)
+            result = subprocess.run(["bash", "-c", step["run"]], env=env,
+                                    capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            config = Path(home) / ".ssh/masterdb_config"
+            hosts = Path(home) / ".ssh/masterdb_known_hosts"
+            self.assertEqual(hosts.read_text(), "")
+            self.assertEqual(hosts.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(config.stat().st_mode & 0o777, 0o600)
+            result = subprocess.run(["ssh", "-G", "-F", str(config), "masterdb-production"],
+                                    env=env, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("stricthostkeychecking accept-new", result.stdout)
+            self.assertIn("hostname example.invalid", result.stdout)
+            self.assertIn("port 2222", result.stdout)
 
     def test_commit_and_trusted_registry_digest_verification(self):
         job = read_workflow()["jobs"]["deploy"]
@@ -205,11 +229,12 @@ class TestUnifiedGovernance(unittest.TestCase):
             output = Path(tmp) / "github.env"
             env = dict(os.environ, GITHUB_ENV=str(output), GITHUB_SHA="a" * 40,
                        GITHUB_RUN_ID="123", VM_IP="example.invalid", VM_PORT="22",
-                       VM_USERNAME="test", VM_PASSWORD="dummy", VM_SSH_KNOWN_HOSTS="dummy",
+                       VM_USERNAME="test", VM_PASSWORD="dummy",
                        VM_APP_DIR="MASTERDB", DOCKER_USERNAME="bhiv", DOCKER_PASSWORD="dummy",
                        SHORT_SHA="a" * 7, IMAGE_DIGEST=NEW_ID,
                        RELEASE_TAG="a" * 40 + "-123-1", REQUESTED_ACTION="",
                        APPROVED_ROLLBACK="", AUTO_ROLLBACK="")
+            env.pop("VM_SSH_KNOWN_HOSTS", None)
             result = subprocess.run(["bash", "-c", step["run"]], env=env,
                                     capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)

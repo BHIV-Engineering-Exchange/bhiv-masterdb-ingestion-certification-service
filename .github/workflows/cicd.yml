@@ -200,7 +200,6 @@ jobs:
       VM_PORT: ${{ secrets.VM_PORT }}
       VM_USERNAME: ${{ secrets.VM_USERNAME }}
       VM_PASSWORD: ${{ secrets.VM_PASSWORD }}
-      VM_SSH_KNOWN_HOSTS: ${{ secrets.VM_SSH_KNOWN_HOSTS }}
       SHORT_SHA: ${{ needs.build.outputs.sha_short }}
       RELEASE_TAG: ${{ needs.build.outputs.release_tag }}
       IMAGE_DIGEST: ${{ needs.build.outputs.image_digest }}
@@ -222,7 +221,7 @@ jobs:
         run: |
           set -euo pipefail
 
-          for name in VM_IP VM_PORT VM_USERNAME VM_PASSWORD VM_SSH_KNOWN_HOSTS; do
+          for name in VM_IP VM_PORT VM_USERNAME VM_PASSWORD; do
             if [ -z "${!name:-}" ]; then
               echo "::error::Missing GitHub secret: $name"
               exit 1
@@ -289,7 +288,8 @@ jobs:
         run: |
           set -euo pipefail
           install -d -m 700 "$HOME/.ssh"
-          printf '%s\n' "$VM_SSH_KNOWN_HOSTS" > "$HOME/.ssh/masterdb_known_hosts"
+          # Match UniGuru: learn the VM host key on first connection.
+          touch "$HOME/.ssh/masterdb_known_hosts"
           chmod 600 "$HOME/.ssh/masterdb_known_hosts"
 
           cat > "$HOME/.ssh/masterdb_config" <<EOF
@@ -297,7 +297,7 @@ jobs:
               HostName $VM_IP
               User $VM_USERNAME
               Port $VM_PORT
-              StrictHostKeyChecking yes
+              StrictHostKeyChecking accept-new
               UserKnownHostsFile ~/.ssh/masterdb_known_hosts
               ConnectTimeout 30
               ServerAliveInterval 30
