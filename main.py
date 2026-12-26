@@ -2739,6 +2739,33 @@ def ready() -> JSONResponse:
             checks["grant_store"] = f"error: {exc}"
             ok = False
 
+    audit_emitter = getattr(app.state, "audit_emitter", None)
+    db_url_configured = bool((os.environ.get("MASTERDB_DATABASE_URL") or "").strip())
+    if audit_emitter is None:
+        checks["crypto_audit"] = "error: audit_emitter is not initialized"
+        ok = False
+    else:
+        audit_store = getattr(audit_emitter, "store", None)
+        is_sql_audit = audit_store is not None and hasattr(audit_store, "append_audit_entry")
+        if is_production and audit_store is None:
+            checks["crypto_audit"] = "error: audit persistence is not configured in production mode"
+            ok = False
+        elif is_production and db_url_configured and not is_sql_audit:
+            checks["crypto_audit"] = "error: SQL audit store required when MASTERDB_DATABASE_URL is configured"
+            ok = False
+        elif not audit_emitter.is_consistent:
+            checks["crypto_audit"] = "error: audit store integrity check failed"
+            ok = False
+        else:
+            try:
+                if audit_store is not None and hasattr(audit_store, "ping"):
+                    audit_store.ping()
+                checks["crypto_audit"] = "ok"
+                checks["crypto_audit_backend"] = "sql" if is_sql_audit else ("file" if audit_store is not None else "memory")
+            except Exception:  # noqa: BLE001 - never expose DSN/paths on unauthenticated /ready
+                checks["crypto_audit"] = "error: audit store ping failed"
+                ok = False
+
     status_code = 200 if ok else 503
     return JSONResponse(status_code=status_code, content={"status": "ok" if ok else "degraded", "checks": checks})
 

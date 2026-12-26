@@ -17,14 +17,51 @@ DEPLOYMENT CONSTRAINT:
   single-worker deployment (`uvicorn main:app --workers 1`).
 - Multi-worker deployments require an external database-backed store with transactional row
   locking (e.g., PostgreSQL / `SqlArtifactStore`) or a centralized logging daemon.
+- When `MASTERDB_DATABASE_URL` is configured (non-ephemeral), it ALWAYS takes precedence
+  over `MASTERDB_STORAGE_DIR` (and in production over `MASTERDB_AUDIT_STORE_DIR`) to match
+  `services/startup_config.py`.
 """
 import hashlib
 import json
+import logging
 import os
 import threading
 import time
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
+
+logger = logging.getLogger("masterdb.audit")
+
+
+def _compute_entry_hash(
+    timestamp: str,
+    event_type: str,
+    actor: str,
+    payload: Dict[str, Any],
+    previous_hash: str,
+) -> str:
+    data = json.dumps(
+        {
+            "timestamp": timestamp,
+            "event_type": event_type,
+            "actor": actor,
+            "payload": payload,
+            "previous_hash": previous_hash,
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    return hashlib.sha256(data.encode("utf-8")).hexdigest()
+
+
+def _sanitize_error_message(message: str, raw_url: str = "") -> str:
+    """Prevent database credentials from leaking in startup errors or logs."""
+    cleaned = str(message)
+    if raw_url and raw_url in cleaned:
+        from services.startup_config import sanitize_db_url
+
+        cleaned = cleaned.replace(raw_url, sanitize_db_url(raw_url))
+    return cleaned
 
 
 class AuditPersistenceError(RuntimeError):
@@ -79,6 +116,10 @@ class CryptoAuditEmitter:
         ).strip().lower()
         is_production = env in ("production", "prod")
 
+        db_url = (os.environ.get("MASTERDB_DATABASE_URL") or "").strip()
+        audit_dir = (os.environ.get("MASTERDB_AUDIT_STORE_DIR") or "").strip()
+        storage_dir = (os.environ.get("MASTERDB_STORAGE_DIR") or "").strip()
+
         try:
             if store is not None:
                 self._store = store
@@ -86,12 +127,49 @@ class CryptoAuditEmitter:
                 from services.artifact_store import ArtifactStore
 
                 self._store = ArtifactStore(reports_dir=store_dir)
-            elif os.environ.get("MASTERDB_AUDIT_STORE_DIR"):
+            elif db_url:
+                from services.startup_config import (
+                    _url_status,
+                    is_ephemeral_db_url,
+                    sanitize_db_url,
+                )
+
+                if is_ephemeral_db_url(db_url):
+                    if is_production:
+                        sanitized = sanitize_db_url(db_url)
+                        raise RuntimeError(
+                            f"Configured MASTERDB_DATABASE_URL ('{sanitized}') is ephemeral and cannot be used in production mode."
+                        )
+                    if audit_dir:
+                        from services.artifact_store import ArtifactStore
+
+                        self._store = ArtifactStore(reports_dir=audit_dir)
+                    elif storage_dir and storage_dir != ":memory:":
+                        from services.artifact_store import ArtifactStore
+
+                        self._store = ArtifactStore(reports_dir=os.path.join(storage_dir, "audit_records"))
+                    else:
+                        self._store = None
+                else:
+                    if _url_status(db_url) == "set_but_malformed":
+                        raise RuntimeError(
+                            "Configured MASTERDB_DATABASE_URL is malformed; refusing to fall back to local or in-memory audit storage."
+                        )
+                    if storage_dir or audit_dir:
+                        logger.warning(
+                            "MASTERDB_DATABASE_URL takes precedence over MASTERDB_STORAGE_DIR/MASTERDB_AUDIT_STORE_DIR for CryptoAuditEmitter; using SqlArtifactStore."
+                        )
+                    from services.sql_artifact_store import SqlArtifactStore
+
+                    self._store = SqlArtifactStore(
+                        database_url=db_url,
+                        store_name="audit_records",
+                    )
+            elif audit_dir:
                 from services.artifact_store import ArtifactStore
 
-                self._store = ArtifactStore(reports_dir=os.environ["MASTERDB_AUDIT_STORE_DIR"])
-            elif os.environ.get("MASTERDB_STORAGE_DIR"):
-                storage_dir = os.environ["MASTERDB_STORAGE_DIR"]
+                self._store = ArtifactStore(reports_dir=audit_dir)
+            elif storage_dir:
                 if storage_dir == ":memory:":
                     if is_production:
                         raise RuntimeError(
@@ -99,32 +177,20 @@ class CryptoAuditEmitter:
                             "A persistent storage directory path is required in production mode."
                         )
                     self._store = None
+                elif is_production:
+                    raise RuntimeError(
+                        "Production mode requires MASTERDB_DATABASE_URL for durable SQL audit storage "
+                        "(or explicit MASTERDB_AUDIT_STORE_DIR for single-worker file persistence); "
+                        "MASTERDB_STORAGE_DIR alone is not permitted for production audit persistence."
+                    )
                 else:
                     from services.artifact_store import ArtifactStore
 
                     self._store = ArtifactStore(reports_dir=os.path.join(storage_dir, "audit_records"))
-            elif os.environ.get("MASTERDB_DATABASE_URL"):
-                from services.startup_config import is_ephemeral_db_url, sanitize_db_url
-
-                db_url = os.environ["MASTERDB_DATABASE_URL"]
-                if not is_ephemeral_db_url(db_url):
-                    from services.sql_artifact_store import SqlArtifactStore
-
-                    self._store = SqlArtifactStore(
-                        database_url=db_url,
-                        store_name="audit_records",
-                    )
-                elif is_production:
-                    sanitized = sanitize_db_url(db_url)
-                    raise RuntimeError(
-                        f"Configured MASTERDB_DATABASE_URL ('{sanitized}') is ephemeral and cannot be used in production mode."
-                    )
-                else:
-                    self._store = None
             elif is_production:
                 raise RuntimeError(
                     "Production mode requires persistent storage configuration: "
-                    "MASTERDB_AUDIT_STORE_DIR must be configured in production environment. "
+                    "MASTERDB_DATABASE_URL or MASTERDB_AUDIT_STORE_DIR must be configured in production environment. "
                     "Refusing to run audit emitter in ephemeral in-memory mode."
                 )
             else:
@@ -136,11 +202,12 @@ class CryptoAuditEmitter:
         except RuntimeError:
             raise
         except Exception as exc:
+            safe_msg = _sanitize_error_message(str(exc), db_url)
             if is_production:
                 raise RuntimeError(
-                    f"Configured audit store is unusable in production: {exc}"
+                    f"Configured audit store is unusable in production: {safe_msg}"
                 ) from exc
-            raise
+            raise RuntimeError(f"Configured audit store is unusable: {safe_msg}") from exc
 
         if self._store is not None:
             with self._lock:
@@ -207,7 +274,7 @@ class CryptoAuditEmitter:
                 self._corruption_reason = f"Failed to parse record at index {index}: {exc}"
                 break
 
-        # Check manifest consistency with loaded entries
+        # Check manifest consistency and cryptographic hash-chain integrity on load
         if expected_count is not None and len(loaded) != expected_count:
             self._is_corrupt = True
             if not self._corruption_reason:
@@ -223,6 +290,31 @@ class CryptoAuditEmitter:
                         f"Manifest last_hash mismatch: manifest specified '{manifest_last_hash}', "
                         f"but last loaded entry has hash '{loaded[-1].entry_hash}'."
                     )
+
+        if not self._is_corrupt:
+            for i, entry in enumerate(loaded):
+                expected_prev = loaded[i - 1].entry_hash if i > 0 else "0" * 64
+                if entry.previous_hash != expected_prev:
+                    self._is_corrupt = True
+                    self._corruption_reason = (
+                        f"Audit chain linkage mismatch at index {i}: "
+                        f"expected previous_hash '{expected_prev}', got '{entry.previous_hash}'."
+                    )
+                    break
+                expected_hash = _compute_entry_hash(
+                    entry.timestamp,
+                    entry.event_type,
+                    entry.actor,
+                    entry.payload,
+                    entry.previous_hash,
+                )
+                if entry.entry_hash != expected_hash:
+                    self._is_corrupt = True
+                    self._corruption_reason = (
+                        f"Audit entry hash mismatch at index {i}: "
+                        f"expected '{expected_hash}', got '{entry.entry_hash}'."
+                    )
+                    break
 
         self._chain = loaded
 
@@ -293,18 +385,9 @@ class CryptoAuditEmitter:
                 return entry
 
             previous_hash = self._chain[-1].entry_hash if self._chain else "0" * 64
-            data = json.dumps(
-                {
-                    "timestamp": timestamp,
-                    "event_type": event_type,
-                    "actor": actor,
-                    "payload": payload,
-                    "previous_hash": previous_hash,
-                },
-                sort_keys=True,
-                separators=(",", ":"),
+            entry_hash = _compute_entry_hash(
+                timestamp, event_type, actor, payload, previous_hash
             )
-            entry_hash = hashlib.sha256(data.encode("utf-8")).hexdigest()
             entry = AuditEntry(
                 timestamp=timestamp,
                 event_type=event_type,
@@ -359,6 +442,8 @@ class CryptoAuditEmitter:
 
     def get_chain(self) -> List[AuditEntry]:
         with self._lock:
+            if self._store is not None and hasattr(self._store, "append_audit_entry"):
+                self._load_from_store(strict=False)
             return list(self._chain)
 
     def verify_chain(self) -> bool:
@@ -371,18 +456,13 @@ class CryptoAuditEmitter:
                 expected_prev = self._chain[i - 1].entry_hash if i > 0 else "0" * 64
                 if entry.previous_hash != expected_prev:
                     return False
-                data = json.dumps(
-                    {
-                        "timestamp": entry.timestamp,
-                        "event_type": entry.event_type,
-                        "actor": entry.actor,
-                        "payload": entry.payload,
-                        "previous_hash": entry.previous_hash,
-                    },
-                    sort_keys=True,
-                    separators=(",", ":"),
+                expected_hash = _compute_entry_hash(
+                    entry.timestamp,
+                    entry.event_type,
+                    entry.actor,
+                    entry.payload,
+                    entry.previous_hash,
                 )
-                expected_hash = hashlib.sha256(data.encode("utf-8")).hexdigest()
                 if entry.entry_hash != expected_hash:
                     return False
 
