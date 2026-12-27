@@ -464,8 +464,11 @@ class CapabilityRetrieveRequest(BaseModel):
     request_id: Optional[str] = None
     application_id: Optional[str] = None
     access_token: Optional[str] = None
+    capability_version: Optional[str] = None
+    dataset_version: Optional[str] = None
     query_params: Dict[str, Any] = Field(default_factory=dict)
     trace_id: Optional[str] = None
+    execution_id: Optional[str] = None
 
     @field_validator("request_id")
     @classmethod
@@ -476,7 +479,6 @@ class CapabilityRetrieveRequest(BaseModel):
         if not cleaned or not _SAFE_REQUEST_ID_RE.match(cleaned):
             raise ValueError("request_id must match ^[A-Za-z0-9_-]{1,64}$")
         return cleaned
-    execution_id: Optional[str] = None
 
 
 class CapabilityRetrieveResponse(BaseModel):

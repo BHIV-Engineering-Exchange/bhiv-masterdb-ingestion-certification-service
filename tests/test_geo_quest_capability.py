@@ -173,7 +173,10 @@ def test_unauthorized_access_rejection(client):
     assert res.status_code == 401
 
 
-def test_masterdb_test_consumer_multi_consumer_flow(client):
+def test_masterdb_test_consumer_multi_consumer_flow(client, monkeypatch):
+    # Multi-consumer demo includes non-[DEMO] cap-marine-intel-ports without live SQL backing;
+    # opt in explicitly to synthetic simulation mode for contract verification.
+    monkeypatch.setenv("MASTERDB_ALLOW_SYNTHETIC_RETRIEVAL", "true")
     test_consumer = MasterDBTestConsumer(client=client)
     res = test_consumer.run_multi_consumer_demonstration()
     assert res["status"] == "SUCCESS"
@@ -184,7 +187,9 @@ def test_masterdb_test_consumer_multi_consumer_flow(client):
     assert "MARINE_INTEL_APP" in res["results"]
 
 
-def test_marine_intel_and_license_safe_capabilities(client, auth_header):
+def test_marine_intel_and_license_safe_capabilities(client, auth_header, monkeypatch):
+    # Explicit simulation opt-in for contract check when no live port SQL dataset is loaded.
+    monkeypatch.setenv("MASTERDB_ALLOW_SYNTHETIC_RETRIEVAL", "true")
     # Discovery of approved capabilities (excluding restricted OpenSky)
     res = client.get("/capabilities", headers=auth_header)
     assert res.status_code == 200

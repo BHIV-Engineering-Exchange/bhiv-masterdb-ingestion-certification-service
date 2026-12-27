@@ -46,6 +46,9 @@ from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
 
 
+from services.db_engine import get_shared_engine, run_create_all_once
+
+
 class _Base(DeclarativeBase):
     pass
 
@@ -94,8 +97,8 @@ class SqlArtifactStore:
     def __init__(self, database_url: str, store_name: str) -> None:
         self.database_url = database_url
         self.store_name = store_name
-        self._engine = create_engine(database_url, future=True)
-        _Base.metadata.create_all(self._engine)
+        self._engine = get_shared_engine(database_url)
+        run_create_all_once(self._engine, _Base.metadata, "sql_artifact_store")
 
     def ping(self) -> bool:
         """Verifies the database connection is alive and responding."""
@@ -323,24 +326,36 @@ class SqlArtifactStore:
                             created_at=now,
                         )
                     )
+
+                # Store artifact record summary atomically inside the same transaction
+                summary_payload = json.dumps(
+                    {
+                        "target_database": target_database,
+                        "dataset_id": dataset_id,
+                        "record_count": len(records),
+                        "source_format": source_format,
+                        "status": "PERSISTED",
+                        "metadata": metadata or {},
+                        "persisted_at": now.isoformat(),
+                    }
+                )
+                existing_artifact = session.get(ArtifactRecord, (self.store_name, summary_id))
+                if existing_artifact is not None:
+                    existing_artifact.value_json = summary_payload
+                    existing_artifact.updated_at = now
+                else:
+                    session.add(
+                        ArtifactRecord(
+                            store_name=self.store_name,
+                            key=summary_id,
+                            value_json=summary_payload,
+                            updated_at=now,
+                        )
+                    )
                 session.commit()
             except Exception:
                 session.rollback()
                 raise
-
-        # Also store artifact record summary in artifact_records for fast lookup
-        self.save(
-            f"{target_database}:{dataset_id}",
-            {
-                "target_database": target_database,
-                "dataset_id": dataset_id,
-                "record_count": len(records),
-                "source_format": source_format,
-                "status": "PERSISTED",
-                "metadata": metadata or {},
-                "persisted_at": now.isoformat(),
-            },
-        )
 
         return {
             "target_database": target_database,

@@ -48,15 +48,141 @@ class DatasetRetrievalService:
         )
         self.mdu_adapter = mdu_adapter or MDUContractAdapter()
 
-    def list_datasets(self) -> List[Dict[str, Any]]:
-        packages = self.registry.list_all()
-        return [self._to_dataset_summary(pkg) for pkg in packages]
-
-    def get_dataset(self, dataset_id: str) -> Dict[str, Any]:
-        packages = self.registry.list_all()
-        package = next((p for p in packages if p.dataset_id == dataset_id), None)
-        if package is None:
+    @staticmethod
+    def _select_current_package(
+        packages: List[KnowledgePackage],
+        dataset_id: str,
+        dataset_version: Optional[str] = None,
+    ) -> KnowledgePackage:
+        """Deterministically select current or requested version without mutating evidence stores."""
+        all_matching = [p for p in packages if p.dataset_id == dataset_id]
+        if not all_matching:
             raise PackageNotFoundError(f"No dataset registered with dataset_id='{dataset_id}'.")
+
+        if dataset_version is not None:
+            matching_version = [p for p in all_matching if p.dataset_version == dataset_version]
+            if not matching_version:
+                raise PackageNotFoundError(
+                    f"No package found for dataset_id='{dataset_id}' with version='{dataset_version}'."
+                )
+            return max(
+                matching_version,
+                key=lambda p: (
+                    1 if p.status in (PackageStatus.CERTIFIED, PackageStatus.RETRIEVAL_READY) else 0,
+                    1 if p.status != PackageStatus.DEPRECATED else 0,
+                    p.created_at,
+                    _version_sort_key(p.dataset_version),
+                    p.package_id,
+                ),
+            )
+
+        certified = [
+            p
+            for p in all_matching
+            if p.status in (PackageStatus.CERTIFIED, PackageStatus.RETRIEVAL_READY)
+        ]
+        non_deprecated = [p for p in all_matching if p.status != PackageStatus.DEPRECATED]
+        pool = certified or non_deprecated or all_matching
+        return max(
+            pool,
+            key=lambda p: (
+                p.created_at,
+                _version_sort_key(p.dataset_version),
+                p.package_id,
+            ),
+        )
+
+    def _filter_packages(
+        self,
+        *,
+        search: Optional[str] = None,
+        status: Optional[str] = None,
+        owner: Optional[str] = None,
+        board: Optional[str] = None,
+        medium: Optional[str] = None,
+    ) -> List[KnowledgePackage]:
+        packages = self.registry.list_all()
+        q = search.strip().lower() if search and search.strip() else None
+        status_norm = status.strip().upper() if status and status.strip() else None
+        owner_norm = owner.strip().lower() if owner and owner.strip() else None
+        board_norm = board.strip().lower() if board and board.strip() else None
+        medium_norm = medium.strip().lower() if medium and medium.strip() else None
+
+        filtered: List[KnowledgePackage] = []
+        for pkg in packages:
+            if status_norm and pkg.status.value.upper() != status_norm:
+                continue
+            if owner_norm and pkg.owner.lower() != owner_norm:
+                continue
+            if board_norm and pkg.board.lower() != board_norm:
+                continue
+            if medium_norm and pkg.medium.lower() != medium_norm:
+                continue
+            if q:
+                haystack = " ".join(
+                    [
+                        pkg.dataset_id,
+                        pkg.package_id,
+                        pkg.dataset_version,
+                        pkg.schema_version,
+                        pkg.board,
+                        pkg.medium,
+                        pkg.language,
+                        pkg.owner,
+                        pkg.status.value,
+                    ]
+                ).lower()
+                if q not in haystack:
+                    continue
+            filtered.append(pkg)
+
+        filtered.sort(
+            key=lambda p: (p.dataset_id, _version_sort_key(p.dataset_version), p.package_id)
+        )
+        return filtered
+
+    def list_datasets(
+        self,
+        *,
+        search: Optional[str] = None,
+        status: Optional[str] = None,
+        owner: Optional[str] = None,
+        board: Optional[str] = None,
+        medium: Optional[str] = None,
+        limit: Optional[int] = None,
+        offset: int = 0,
+    ) -> List[Dict[str, Any]]:
+        filtered = self._filter_packages(
+            search=search, status=status, owner=owner, board=board, medium=medium
+        )
+        sliced = filtered[offset:] if offset > 0 else filtered
+        if limit is not None:
+            sliced = sliced[:limit]
+        return [self._to_dataset_summary(pkg) for pkg in sliced]
+
+    def list_datasets_page(
+        self,
+        *,
+        search: Optional[str] = None,
+        status: Optional[str] = None,
+        owner: Optional[str] = None,
+        board: Optional[str] = None,
+        medium: Optional[str] = None,
+        limit: Optional[int] = None,
+        offset: int = 0,
+    ) -> Tuple[List[Dict[str, Any]], int]:
+        filtered = self._filter_packages(
+            search=search, status=status, owner=owner, board=board, medium=medium
+        )
+        total = len(filtered)
+        sliced = filtered[offset:] if offset > 0 else filtered
+        if limit is not None:
+            sliced = sliced[:limit]
+        return [self._to_dataset_summary(pkg) for pkg in sliced], total
+
+    def get_dataset(self, dataset_id: str, dataset_version: Optional[str] = None) -> Dict[str, Any]:
+        packages = self.registry.list_all()
+        package = self._select_current_package(packages, dataset_id, dataset_version=dataset_version)
         return self._to_dataset_detail(package)
 
     def get_dataset_by_package_id(self, package_id: str) -> Dict[str, Any]:
@@ -73,8 +199,11 @@ class DatasetRetrievalService:
             }
         except Exception:
             packages = self.registry.list_all()
-            package = next((p for p in packages if p.dataset_id == dataset_id), None)
-            declared_version = package.schema_version if package else local_schema_version
+            try:
+                package = self._select_current_package(packages, dataset_id)
+                declared_version: Optional[str] = package.schema_version
+            except PackageNotFoundError:
+                declared_version = local_schema_version
             return {
                 "source": "registry-declared",
                 "dataset_id": dataset_id,
@@ -87,10 +216,15 @@ class DatasetRetrievalService:
         versions = [p for p in packages if p.dataset_id == dataset_id]
         if not versions:
             raise PackageNotFoundError(f"No versions found for dataset_id='{dataset_id}'.")
-        latest = max(versions, key=lambda p: p.created_at)
+        sorted_versions = sorted(
+            versions,
+            key=lambda x: (x.created_at, _version_sort_key(x.dataset_version), x.package_id),
+            reverse=True,
+        )
+        latest = sorted_versions[0]
         return {
             "dataset_id": dataset_id,
-            "version_count": len(versions),
+            "version_count": len(sorted_versions),
             "versions": [
                 {
                     "package_id": v.package_id,
@@ -99,7 +233,7 @@ class DatasetRetrievalService:
                     "status": v.status.value,
                     "created_at": v.created_at,
                 }
-                for v in sorted(versions, key=lambda x: x.created_at, reverse=True)
+                for v in sorted_versions
             ],
             "latest": {
                 "package_id": latest.package_id,
@@ -107,11 +241,11 @@ class DatasetRetrievalService:
             },
         }
 
-    def get_dataset_provenance(self, dataset_id: str) -> Dict[str, Any]:
+    def get_dataset_provenance(
+        self, dataset_id: str, dataset_version: Optional[str] = None
+    ) -> Dict[str, Any]:
         packages = self.registry.list_all()
-        package = next((p for p in packages if p.dataset_id == dataset_id), None)
-        if package is None:
-            raise PackageNotFoundError(f"No dataset registered with dataset_id='{dataset_id}'.")
+        package = self._select_current_package(packages, dataset_id, dataset_version=dataset_version)
         masterdb_lineage = self.knowledge_object_service.lineage(package.package_id)
         mdu_provenance = []
         mdu_source = "unavailable"

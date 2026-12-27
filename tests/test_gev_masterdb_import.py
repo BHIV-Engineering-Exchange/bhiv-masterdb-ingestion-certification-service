@@ -197,3 +197,158 @@ def test_gev_candidate_routes_require_admin(tmp_path, monkeypatch):
         json={"dataset_id": DATASET_ID},
         headers=headers,
     ).status_code == 403
+
+
+# ---------------------------------------------------------------------------
+# MDU OpenAPI v1.0.0 `field_definitions` vs legacy `fields` regression tests
+# ---------------------------------------------------------------------------
+
+class _StubMDUContracts:
+    def __init__(self, contract):
+        self._contract = contract
+
+    def is_live(self) -> bool:
+        return True
+
+    def fetch_schema_contract(self, dataset_id: str):
+        return self._contract
+
+
+def _build_mdu_check_inputs(local_schema: dict, mdu_dataset_id: str = "BHIV-DS-GEV-FOREST-001"):
+    manifest = {"datasets": [{"datasetId": DATASET_ID, "registryRecordId": RECORD_ID, "mduDatasetId": mdu_dataset_id}]}
+    records = [{"capabilityId": RECORD_ID, "mduDatasetId": mdu_dataset_id, "schema": local_schema}]
+    return manifest, records
+
+
+def test_mdu_importer_accepts_authoritative_field_definitions(tmp_path):
+    field_defs = [
+        {"field_name": "id", "data_type": "string", "nullable": False},
+        {"field_name": "area_km2", "data_type": "float", "nullable": True},
+    ]
+    contract = {
+        "dataset_id": "BHIV-DS-GEV-FOREST-001",
+        "schema_version": "1.0.0",
+        "status": "ACTIVE",
+        "field_definitions": field_defs,
+    }
+    service = GeospatialExportCandidateService(
+        store=ArtifactStore(str(tmp_path / "store")),
+        import_dir=tmp_path / "unused",
+        mdu_contracts=_StubMDUContracts(contract),
+    )
+    manifest, records = _build_mdu_check_inputs({"field_definitions": field_defs})
+    result = service._check_mdu_contracts(manifest, records)
+    assert result["status"] == "PASS"
+    assert result["canonical_publication_allowed"] is False
+    assert result["results"][0]["schema_version"] == "1.0.0"
+    assert result["results"][0]["schema_fields_source"] == "field_definitions"
+
+    # Mismatch against authoritative field_definitions must still fail closed
+    manifest_bad, records_bad = _build_mdu_check_inputs(
+        {"field_definitions": [{"field_name": "different", "data_type": "integer"}]}
+    )
+    with pytest.raises(CandidateRegistrationError, match="does not match"):
+        service._check_mdu_contracts(manifest_bad, records_bad)
+
+
+def test_mdu_importer_preserves_legacy_fields_compatibility(tmp_path):
+    legacy_fields = [{"name": "id", "type": "string"}]
+    contract = {
+        "dataset_id": "BHIV-DS-GEV-FOREST-001",
+        "schema_version": "1.0.0",
+        "fields": legacy_fields,
+    }
+    service = GeospatialExportCandidateService(
+        store=ArtifactStore(str(tmp_path / "store")),
+        import_dir=tmp_path / "unused",
+        mdu_contracts=_StubMDUContracts(contract),
+    )
+    manifest, records = _build_mdu_check_inputs({"fields": legacy_fields})
+    result = service._check_mdu_contracts(manifest, records)
+    assert result["status"] == "PASS"
+    assert result["results"][0]["schema_fields_source"] == "fields"
+
+
+def test_mdu_importer_prefers_field_definitions_when_both_present(tmp_path):
+    authoritative = [{"field_name": "canonical_col", "data_type": "string"}]
+    legacy = [{"name": "legacy_col", "type": "string"}]
+    contract = {
+        "dataset_id": "BHIV-DS-GEV-FOREST-001",
+        "schema_version": "2.0.0",
+        "field_definitions": authoritative,
+        "fields": legacy,
+    }
+    service = GeospatialExportCandidateService(
+        store=ArtifactStore(str(tmp_path / "store")),
+        import_dir=tmp_path / "unused",
+        mdu_contracts=_StubMDUContracts(contract),
+    )
+    manifest, records = _build_mdu_check_inputs({"fields": authoritative})
+    result = service._check_mdu_contracts(manifest, records)
+    assert result["status"] == "PASS"
+    assert result["results"][0]["schema_fields_source"] == "field_definitions"
+
+    # If local only matches legacy `fields`, comparison against preferred `field_definitions` fails
+    manifest_legacy, records_legacy = _build_mdu_check_inputs({"fields": legacy})
+    with pytest.raises(CandidateRegistrationError, match="does not match"):
+        service._check_mdu_contracts(manifest_legacy, records_legacy)
+
+
+@pytest.mark.parametrize(
+    "contract,expected_reason_fragment",
+    [
+        ({"dataset_id": "BHIV-DS-GEV-FOREST-001", "schema_version": "1.0.0"}, "missing 'field_definitions'"),
+        ({"dataset_id": "BHIV-DS-GEV-FOREST-001", "schema_version": "1.0.0", "field_definitions": None}, "null"),
+        ({"dataset_id": "BHIV-DS-GEV-FOREST-001", "schema_version": "1.0.0", "field_definitions": []}, "empty"),
+        (
+            {"dataset_id": "BHIV-DS-GEV-FOREST-001", "schema_version": "1.0.0", "field_definitions": "not-a-list"},
+            "malformed",
+        ),
+        (
+            {"dataset_id": "BHIV-DS-GEV-FOREST-001", "schema_version": "1.0.0", "field_definitions": ["bad-item"]},
+            "malformed",
+        ),
+        (
+            {
+                "dataset_id": "BHIV-DS-GEV-FOREST-001",
+                "schema_version": "1.0.0",
+                "field_definitions": [{"field_name": "", "data_type": "string"}],
+            },
+            "field_name",
+        ),
+        (
+            {
+                "dataset_id": "BHIV-DS-GEV-FOREST-001",
+                "schema_version": "1.0.0",
+                "field_definitions": [{"field_name": "id"}],
+            },
+            "data_type",
+        ),
+        (
+            {
+                "dataset_id": "BHIV-DS-GEV-FOREST-001",
+                "schema_version": "1.0.0",
+                "field_definitions": None,
+                "fields": [{"name": "legacy", "type": "string"}],
+            },
+            "null",
+        ),
+        (
+            "not-a-dict",
+            "expected a JSON object",
+        ),
+    ],
+)
+def test_mdu_importer_handles_missing_null_empty_malformed_definitions_safely(
+    tmp_path, contract, expected_reason_fragment
+):
+    service = GeospatialExportCandidateService(
+        store=ArtifactStore(str(tmp_path / "store")),
+        import_dir=tmp_path / "unused",
+        mdu_contracts=_StubMDUContracts(contract),
+    )
+    manifest, records = _build_mdu_check_inputs({"fields": [{"field_name": "id", "data_type": "string"}]})
+    result = service._check_mdu_contracts(manifest, records)
+    assert result["status"] == "PENDING"
+    assert result["results"][0]["status"] == "PENDING_SCHEMA_MAPPING"
+    assert expected_reason_fragment in result["results"][0]["reason"]

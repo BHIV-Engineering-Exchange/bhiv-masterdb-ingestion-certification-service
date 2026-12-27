@@ -41,11 +41,12 @@ def resolve_cmo_database_url(
 
 
 def configure_cmo_engine(database_url: str) -> Engine:
-    """Create a SQLAlchemy Engine configured for the `cmo` namespace."""
-    engine = create_engine(database_url, future=True)
-    if is_sqlite_engine(engine):
-        engine = engine.execution_options(schema_translate_map={CMO_SCHEMA_NAME: None})
-    return engine
+    """Return a shared pooled SQLAlchemy Engine configured for the `cmo` namespace."""
+    from services.db_engine import get_shared_engine
+
+    if str(database_url).strip().lower().startswith("sqlite"):
+        return get_shared_engine(database_url, schema_translate_map={CMO_SCHEMA_NAME: None})
+    return get_shared_engine(database_url)
 
 
 def migrate_cmo_schema(engine: Engine) -> None:

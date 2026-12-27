@@ -20,6 +20,7 @@ placeholder fallback is acceptable for their use case.
 """
 import logging
 import os
+import time
 from typing import Any, Dict, List, Optional
 from urllib.parse import quote
 
@@ -27,6 +28,8 @@ import httpx
 from utils.trace import generate_trace_id, normalize_trace_id
 
 logger = logging.getLogger("masterdb")
+
+_RETRYABLE_STATUS_CODES = frozenset({502, 503, 504})
 
 
 class MDUUnavailableError(RuntimeError):
@@ -39,6 +42,8 @@ class MDUClient:
         base_url: Optional[str] = None,
         api_key: Optional[str] = None,
         timeout_seconds: Optional[float] = None,
+        max_retries: Optional[int] = None,
+        retry_backoff_seconds: Optional[float] = None,
     ) -> None:
         self.base_url = (base_url or os.environ.get("MDU_BASE_URL") or "").rstrip("/")
         self.api_key = api_key or os.environ.get("MDU_API_KEY")
@@ -49,6 +54,16 @@ class MDUClient:
             timeout_seconds
             if timeout_seconds is not None
             else float(os.environ.get("MDU_TIMEOUT_SECONDS", "10"))
+        )
+        self.max_retries = (
+            max(0, int(max_retries))
+            if max_retries is not None
+            else max(0, int(os.environ.get("MDU_MAX_RETRIES", "1")))
+        )
+        self.retry_backoff_seconds = (
+            max(0.0, float(retry_backoff_seconds))
+            if retry_backoff_seconds is not None
+            else max(0.0, float(os.environ.get("MDU_RETRY_BACKOFF_SECONDS", "0.1")))
         )
 
         # Circuit breaker to prevent cascading failures if MDU is down.
@@ -106,6 +121,10 @@ class MDUClient:
     def get_discovery_summary(self, trace_id: Optional[str] = None) -> Any:
         return self._get("/api/v1/discovery/summary", trace_id=trace_id)
 
+    def health_check(self, trace_id: Optional[str] = None) -> Any:
+        """Check confirmed MDU GET /health endpoint (MDU-OpenAPI-v1.json)."""
+        return self._get("/health", trace_id=trace_id)
+
     def get_dataset_relationships(self, dataset_id: str, trace_id: Optional[str] = None) -> Any:
         return self._get(
             f"/api/v1/relationships/dataset/{self._dataset_path_id(dataset_id)}",
@@ -144,39 +163,86 @@ class MDUClient:
                 "MDU client is not configured (MDU_BASE_URL / MDU_API_KEY missing). "
                 "Set both environment variables to enable live MDU integration."
             )
+        from middleware.circuit_breaker import CircuitBreakerError
+
         url = f"{self.base_url}{path}"
         headers = self._build_headers(trace_id)
-        try:
-            response = self._circuit_breaker.call(
-                httpx.get,
-                url,
-                headers=headers,
-                timeout=self.timeout_seconds,
-            )
-            response.raise_for_status()
-            logger.info("MDU request ok path=%s status=%s", path, response.status_code)
-            return response.json()
-        except httpx.HTTPStatusError as exc:
-            safe_err = self._sanitize(str(exc))
-            if exc.response.status_code == 401:
-                logger.warning("MDU auth failed path=%s status=401", path)
+        last_exc: Optional[Exception] = None
+        for attempt in range(self.max_retries + 1):
+            try:
+                response = self._circuit_breaker.call(
+                    httpx.get,
+                    url,
+                    headers=headers,
+                    timeout=self.timeout_seconds,
+                )
+                response.raise_for_status()
+                logger.info(
+                    "MDU request ok path=%s status=%s attempt=%d",
+                    path,
+                    response.status_code,
+                    attempt + 1,
+                )
+                return response.json()
+            except CircuitBreakerError as exc:
+                safe_err = self._sanitize(str(exc))
+                logger.warning("MDU circuit breaker open path=%s error=%s", path, safe_err)
+                raise MDUUnavailableError(f"MDU request blocked for {path}: {safe_err}") from exc
+            except httpx.HTTPStatusError as exc:
+                safe_err = self._sanitize(str(exc))
+                status_code = exc.response.status_code
+                if status_code == 401:
+                    logger.warning("MDU auth failed path=%s status=401", path)
+                    raise MDUUnavailableError(
+                        f"MDU authentication failed (HTTP 401 Unauthorized) for {path}. "
+                        "Verify MDU_API_KEY is correctly provisioned."
+                    ) from exc
+                if status_code == 403:
+                    logger.warning("MDU forbidden path=%s status=403", path)
+                    raise MDUUnavailableError(
+                        f"MDU access forbidden (HTTP 403 Forbidden) for {path}."
+                    ) from exc
+                if status_code in _RETRYABLE_STATUS_CODES and attempt < self.max_retries:
+                    last_exc = exc
+                    logger.warning(
+                        "MDU transient HTTP error path=%s status=%s attempt=%d/%d; retrying",
+                        path,
+                        status_code,
+                        attempt + 1,
+                        self.max_retries + 1,
+                    )
+                    if self.retry_backoff_seconds > 0:
+                        time.sleep(self.retry_backoff_seconds * (2 ** attempt))
+                    continue
+                logger.warning("MDU HTTP error path=%s status=%s", path, status_code)
                 raise MDUUnavailableError(
-                    f"MDU authentication failed (HTTP 401 Unauthorized) for {path}. "
-                    "Verify MDU_API_KEY is correctly provisioned."
+                    f"MDU request failed for {path} with status {status_code}: {safe_err}"
                 ) from exc
-            if exc.response.status_code == 403:
-                logger.warning("MDU forbidden path=%s status=403", path)
-                raise MDUUnavailableError(
-                    f"MDU access forbidden (HTTP 403 Forbidden) for {path}."
-                ) from exc
-            logger.warning("MDU HTTP error path=%s status=%s", path, exc.response.status_code)
-            raise MDUUnavailableError(f"MDU request failed for {path} with status {exc.response.status_code}: {safe_err}") from exc
-        except Exception as exc:
-            if isinstance(exc, MDUUnavailableError):
-                raise
-            safe_err = self._sanitize(str(exc))
-            logger.warning("MDU request failed path=%s error=%s", path, safe_err)
-            raise MDUUnavailableError(f"MDU request failed for {path}: {safe_err}") from exc
+            except (httpx.TimeoutException, httpx.ConnectError) as exc:
+                last_exc = exc
+                safe_err = self._sanitize(str(exc))
+                if attempt < self.max_retries:
+                    logger.warning(
+                        "MDU transient error path=%s error=%s attempt=%d/%d; retrying",
+                        path,
+                        safe_err,
+                        attempt + 1,
+                        self.max_retries + 1,
+                    )
+                    if self.retry_backoff_seconds > 0:
+                        time.sleep(self.retry_backoff_seconds * (2 ** attempt))
+                    continue
+                logger.warning("MDU request failed path=%s error=%s", path, safe_err)
+                raise MDUUnavailableError(f"MDU request failed for {path}: {safe_err}") from exc
+            except Exception as exc:
+                if isinstance(exc, MDUUnavailableError):
+                    raise
+                safe_err = self._sanitize(str(exc))
+                logger.warning("MDU request failed path=%s error=%s", path, safe_err)
+                raise MDUUnavailableError(f"MDU request failed for {path}: {safe_err}") from exc
+
+        safe_err = self._sanitize(str(last_exc)) if last_exc is not None else "unknown error"
+        raise MDUUnavailableError(f"MDU request failed for {path}: {safe_err}") from last_exc
 
     def _post(self, path: str, json_data: Dict[str, Any], trace_id: Optional[str] = None) -> Any:
         if not self.is_configured():

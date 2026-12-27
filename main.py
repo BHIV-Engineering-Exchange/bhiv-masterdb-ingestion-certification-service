@@ -47,6 +47,7 @@ from services.certification_service import CertificationService
 from services.capability_registry_service import (
     CapabilityAlreadyExistsError,
     CapabilityAccessDeniedError,
+    CapabilityDataUnavailableError,
     CapabilityNotFoundError,
     CapabilityRegistryService,
     CapabilityVersionConflictError,
@@ -308,6 +309,12 @@ async def _app_lifespan(fastapi_app: FastAPI):
             await task
         except asyncio.CancelledError:
             pass
+        try:
+            from services.db_engine import dispose_all_engines
+
+            dispose_all_engines()
+        except Exception as exc:
+            logger.warning("Failed to dispose shared SQLAlchemy engines on shutdown: %s", exc)
 
 
 app = FastAPI(
@@ -1590,36 +1597,69 @@ def get_package_retrieval(package_id: str) -> dict:
 
 
 @app.get("/mdu/status")
-def mdu_status() -> dict:
-    return {
-        "configured": bool(mdu_contract_adapter.is_live()),
-        "live": None,
-        "reachability": "not_checked",
+def mdu_status(
+    probe: bool = Query(default=False),
+    request: Request = None,
+) -> dict:
+    configured = bool(mdu_contract_adapter.is_live())
+    live: Optional[bool] = None
+    reachability = "not_checked"
+    error_detail: Optional[str] = None
+    if probe is True:
+        if not configured:
+            live = False
+            reachability = "unconfigured"
+        else:
+            trace_id = getattr(getattr(request, "state", None), "request_id", None) if request is not None else None
+            try:
+                mdu_contract_adapter.client.health_check(trace_id=trace_id)
+                live = True
+                reachability = "reachable"
+            except MDUUnavailableError as exc:
+                live = False
+                reachability = "unreachable"
+                error_detail = str(exc)
+    result: Dict[str, Any] = {
+        "configured": configured,
+        "live": live,
+        "reachability": reachability,
         "contract_finalized": mdu_contract_adapter.is_contract_finalized(),
         "known_gaps": mdu_contract_adapter.known_gaps(),
     }
+    if error_detail is not None:
+        result["error"] = error_detail
+    return result
 
 
 @app.get("/mdu/schema/{dataset_id}")
-def mdu_schema(dataset_id: str) -> dict:
+def mdu_schema(dataset_id: str, request: Request) -> dict:
+    trace_id = getattr(request.state, "request_id", None)
     try:
-        return mdu_contract_adapter.fetch_schema_contract(dataset_id)
+        return mdu_contract_adapter.fetch_schema_contract(dataset_id, trace_id=trace_id)
     except MDUUnavailableError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 
 
 @app.get("/mdu/provenance/{dataset_id}")
-def mdu_provenance(dataset_id: str) -> dict:
+def mdu_provenance(dataset_id: str, request: Request) -> dict:
+    trace_id = getattr(request.state, "request_id", None)
     try:
-        return mdu_contract_adapter.fetch_provenance_contract(dataset_id)
+        return mdu_contract_adapter.fetch_provenance_contract(dataset_id, trace_id=trace_id)
     except MDUUnavailableError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 
 
 @app.get("/mdu/schema-compatibility/{dataset_id}")
-def mdu_schema_compatibility(dataset_id: str, local_schema_version: str) -> dict:
+def mdu_schema_compatibility(
+    dataset_id: str,
+    local_schema_version: str,
+    request: Request,
+) -> dict:
+    trace_id = getattr(request.state, "request_id", None)
     return mdu_contract_adapter.validate_schema_compatibility(
-        dataset_id=dataset_id, local_schema_version=local_schema_version
+        dataset_id=dataset_id,
+        local_schema_version=local_schema_version,
+        trace_id=trace_id,
     )
 
 
@@ -1639,7 +1679,7 @@ def tantra_register_dataset(request: PackageRegisterRequest, identity: AuthIdent
             medium=request.medium,
             language=request.language,
             owner=request.owner,
-            actor=request.actor,
+            actor=identity.actor,
             reason=request.reason,
             package_id=request.package_id,
         )
@@ -1689,16 +1729,26 @@ def discover_packages(
     medium: Optional[str] = Query(default=None),
     version: Optional[str] = Query(default=None),
     status: Optional[PackageStatus] = Query(default=None),
+    owner: Optional[str] = Query(default=None),
+    search: Optional[str] = Query(default=None),
+    limit: Optional[int] = Query(default=None, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
 ) -> dict:
-    results = runtime_discovery_service.discover_as_dicts(
+    all_matches = runtime_discovery_service.discover_as_dicts(
         package_id=package_id,
         dataset_id=dataset_id,
         board=board,
         medium=medium,
         version=version,
         status=status,
+        owner=owner,
+        search=search,
     )
-    return {"count": len(results), "packages": results}
+    total = len(all_matches)
+    page = all_matches[offset:] if offset > 0 else all_matches
+    if limit is not None:
+        page = page[:limit]
+    return {"count": len(page), "total": total, "limit": limit, "offset": offset, "packages": page}
 
 
 # ---------------------------------------------------------------------------
@@ -1854,19 +1904,40 @@ def resolve_shared_record_dependencies(service_name: str, record_id: str) -> dic
 
 
 @app.get("/datasets")
-def list_datasets(identity: AuthIdentity = Depends(get_identity)) -> dict:
-    """Return all datasets known to the retrieval service."""
-    datasets = dataset_retrieval_service.list_datasets()
-    return {"count": len(datasets), "datasets": datasets}
+def list_datasets(
+    search: Optional[str] = Query(default=None),
+    status: Optional[str] = Query(default=None),
+    owner: Optional[str] = Query(default=None),
+    board: Optional[str] = Query(default=None),
+    medium: Optional[str] = Query(default=None),
+    limit: Optional[int] = Query(default=None, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
+    identity: AuthIdentity = Depends(get_identity),
+) -> dict:
+    """Return datasets known to the retrieval service with optional search, metadata filters, and pagination."""
+    page, total = dataset_retrieval_service.list_datasets_page(
+        search=search,
+        status=status,
+        owner=owner,
+        board=board,
+        medium=medium,
+        limit=limit,
+        offset=offset,
+    )
+    return {"count": len(page), "total": total, "limit": limit, "offset": offset, "datasets": page}
 
 
 @app.get("/datasets/{dataset_id}")
-def get_dataset_detail(dataset_id: str, identity: AuthIdentity = Depends(get_identity)) -> dict:
+def get_dataset_detail(
+    dataset_id: str,
+    dataset_version: Optional[str] = Query(default=None),
+    identity: AuthIdentity = Depends(get_identity),
+) -> dict:
     """Return full dataset detail including history, knowledge object, and retrieval evidence."""
-    if dataset_id == "ds-gev-opensky-flights":
+    if dataset_id == "ds-gev-opensky-flights" and dataset_version is None:
         return get_opensky_flight_dataset(identity=identity)
     try:
-        return dataset_retrieval_service.get_dataset(dataset_id)
+        return dataset_retrieval_service.get_dataset(dataset_id, dataset_version=dataset_version)
     except PackageNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
@@ -1879,18 +1950,36 @@ def get_dataset_schema(dataset_id: str) -> dict:
 
 @app.get("/datasets/{dataset_id}/versions")
 def get_dataset_versions(dataset_id: str) -> dict:
-    """Return all registered versions of a dataset, sorted by creation time."""
+    """Return all registered versions of a dataset, sorted deterministically newest-first."""
     try:
         return dataset_retrieval_service.get_dataset_versions(dataset_id)
     except PackageNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
-@app.get("/datasets/{dataset_id}/provenance")
-def get_dataset_provenance(dataset_id: str) -> dict:
-    """Return MASTERDB lineage + MDU provenance for a dataset."""
+@app.get("/datasets/{dataset_id}/versions/{dataset_version}")
+def get_dataset_version_detail(
+    dataset_id: str,
+    dataset_version: str,
+    identity: AuthIdentity = Depends(get_identity),
+) -> dict:
+    """Return detail for a specific historical dataset version."""
     try:
-        return dataset_retrieval_service.get_dataset_provenance(dataset_id)
+        return dataset_retrieval_service.get_dataset(dataset_id, dataset_version=dataset_version)
+    except PackageNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.get("/datasets/{dataset_id}/provenance")
+def get_dataset_provenance(
+    dataset_id: str,
+    dataset_version: Optional[str] = Query(default=None),
+) -> dict:
+    """Return MASTERDB lineage + MDU provenance for a dataset (current or specified version)."""
+    try:
+        return dataset_retrieval_service.get_dataset_provenance(
+            dataset_id, dataset_version=dataset_version
+        )
     except PackageNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
@@ -2114,10 +2203,22 @@ def search_bcaes_registry(
     registry_type: Optional[str] = Query(default=None),
     owner: Optional[str] = Query(default=None),
     status: Optional[str] = Query(default=None),
+    limit: Optional[int] = Query(default=None, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
 ) -> dict:
     rt = _bcaes_registry_type(registry_type) if registry_type else None
     results = bcaes_registry_service.search(query=q, registry_type=rt, owner=owner, status=status)
-    return {"count": len(results), "results": [o.model_dump(mode="json") for o in results]}
+    total = len(results)
+    page = results[offset:] if offset > 0 else results
+    if limit is not None:
+        page = page[:limit]
+    return {
+        "count": len(page),
+        "total": total,
+        "limit": limit,
+        "offset": offset,
+        "results": [o.model_dump(mode="json") for o in page],
+    }
 
 
 @app.get("/bcaes/relationships/{object_id}")
@@ -2766,6 +2867,13 @@ def ready() -> JSONResponse:
                 checks["crypto_audit"] = "error: audit store ping failed"
                 ok = False
 
+    try:
+        from services.db_engine import get_engine_pool_summary
+
+        checks["shared_sql_engines"] = get_engine_pool_summary()["shared_engine_count"]
+    except Exception:  # noqa: BLE001
+        pass
+
     status_code = 200 if ok else 503
     return JSONResponse(status_code=status_code, content={"status": "ok" if ok else "degraded", "checks": checks})
 
@@ -3220,7 +3328,7 @@ def retrieve_capability_data(
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except (CapabilityAccessDeniedError, VanaGovernanceDeniedError) as exc:
         raise HTTPException(status_code=403, detail=str(exc)) from exc
-    except VanaUnavailableError as exc:
+    except (VanaUnavailableError, CapabilityDataUnavailableError) as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc

@@ -30,9 +30,15 @@ class RuntimeDiscoveryService:
         medium: Optional[str] = None,
         version: Optional[str] = None,
         status: Optional[PackageStatus] = None,
+        owner: Optional[str] = None,
+        search: Optional[str] = None,
+        limit: Optional[int] = None,
+        offset: int = 0,
     ) -> List[KnowledgePackage]:
         records = self.registry.store.list_all()
         packages = [KnowledgePackage(**record) for record in records]
+        q = search.strip().lower() if search and search.strip() else None
+        owner_norm = owner.strip().lower() if owner and owner.strip() else None
 
         def matches(pkg: KnowledgePackage) -> bool:
             if package_id and pkg.package_id != package_id:
@@ -47,6 +53,24 @@ class RuntimeDiscoveryService:
                 return False
             if status and pkg.status != status:
                 return False
+            if owner_norm and pkg.owner.lower() != owner_norm:
+                return False
+            if q:
+                haystack = " ".join(
+                    [
+                        pkg.package_id,
+                        pkg.dataset_id,
+                        pkg.dataset_version,
+                        pkg.schema_version,
+                        pkg.board,
+                        pkg.medium,
+                        pkg.language,
+                        pkg.owner,
+                        pkg.status.value,
+                    ]
+                ).lower()
+                if q not in haystack:
+                    return False
             return True
 
         results = [pkg for pkg in packages if matches(pkg)]
@@ -54,6 +78,10 @@ class RuntimeDiscoveryService:
         # sort by package_id so repeated identical queries always return
         # results in the same sequence.
         results.sort(key=lambda pkg: pkg.package_id)
+        if offset > 0:
+            results = results[offset:]
+        if limit is not None:
+            results = results[:limit]
         return results
 
     def discover_as_dicts(self, **kwargs: Any) -> List[Dict[str, Any]]:

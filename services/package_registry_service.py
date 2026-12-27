@@ -47,12 +47,6 @@ class PackageRegistryService:
         self.report_service = report_service
         self._last_created_at: Optional[datetime] = None
 
-    def get_by_dataset_id(self, dataset_id: str) -> KnowledgePackage:
-        for pkg in self.list_all():
-            if pkg.dataset_id.lower() == dataset_id.lower():
-                return pkg
-        raise PackageNotFoundError(f"No package found for dataset_id={dataset_id}")
-
     # -- lifecycle mutation ------------------------------------------------
 
     def register(
@@ -167,7 +161,15 @@ class PackageRegistryService:
         matches = [package for package in self.list_all() if package.dataset_id == dataset_id]
         if not matches:
             raise PackageNotFoundError(f"No package found for dataset_id={dataset_id}")
-        return max(matches, key=lambda package: package.created_at)
+        return max(matches, key=lambda package: (package.created_at, package.package_id))
+
+    def find_duplicate_versions(self) -> Dict[str, List[str]]:
+        """Return mapping of 'dataset_id@dataset_version' -> sorted package_ids when >1 exist."""
+        grouped: Dict[str, List[str]] = {}
+        for pkg in self.list_all():
+            key = f"{pkg.dataset_id}@{pkg.dataset_version}"
+            grouped.setdefault(key, []).append(pkg.package_id)
+        return {k: sorted(v) for k, v in sorted(grouped.items()) if len(v) > 1}
 
     def list_all(self) -> List[KnowledgePackage]:
         return [KnowledgePackage(**raw) for raw in self.store.list_all()]

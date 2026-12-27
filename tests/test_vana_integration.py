@@ -287,7 +287,12 @@ def test_http_api_vana_access_request_and_retrieve():
 
     # When VANA is configured and grants ALLOWED, access and retrieval succeed
     with patch.object(VanaClient, "is_configured", return_value=True), \
-         patch.object(VanaClient, "evaluate_governance", return_value={"decision": "ALLOWED"}):
+         patch.object(VanaClient, "evaluate_governance", return_value={"decision": "ALLOWED"}), \
+         patch.object(
+             VanaClient,
+             "get_forest_cover_records",
+             return_value={"records": [{"district": "Thane", "total_canopy": 1117.5}]},
+         ):
         # Request Access
         access_req = {
             "application_id": "vana-tester",
@@ -308,6 +313,8 @@ def test_http_api_vana_access_request_and_retrieve():
         assert res.status_code == 200
         ret_data = res.json()
         assert ret_data["capability"]["capability_id"] == "cap-vana-forest-cover"
+        assert ret_data["provenance"]["is_synthetic"] is False
+        assert ret_data["provenance"]["data_mode"] == "VANA_LIVE"
         assert "data" in ret_data
 
 

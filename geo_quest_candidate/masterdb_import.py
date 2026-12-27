@@ -562,6 +562,58 @@ class GeospatialExportCandidateService:
                         f"Dataset ID '{entry['datasetId']}' already exists in the canonical dataset registry."
                     )
 
+    @staticmethod
+    def _validate_field_definitions(items: Any) -> Optional[str]:
+        """Validate authoritative MDU OpenAPI v1.0.0 FieldDefinition list entries."""
+        if items is None:
+            return "MDU schema 'field_definitions' is null."
+        if not isinstance(items, list):
+            return "MDU schema 'field_definitions' is malformed: expected a list."
+        if not items:
+            return "MDU schema 'field_definitions' is empty."
+        for idx, item in enumerate(items):
+            if not isinstance(item, dict):
+                return f"MDU schema 'field_definitions[{idx}]' is malformed: expected an object."
+            field_name = item.get("field_name")
+            data_type = item.get("data_type")
+            if not isinstance(field_name, str) or not field_name.strip():
+                return f"MDU schema 'field_definitions[{idx}]' is missing a valid string 'field_name'."
+            if not isinstance(data_type, str) or not data_type.strip():
+                return f"MDU schema 'field_definitions[{idx}]' is missing a valid string 'data_type'."
+        return None
+
+    @classmethod
+    def _extract_remote_schema_fields(
+        cls, contract: Any
+    ) -> tuple[Optional[List[Any]], Optional[str], Optional[str]]:
+        """Extract remote schema fields preferring MDU v1.0.0 `field_definitions` over legacy `fields`.
+
+        Returns (fields_list_or_none, source_key_or_none, error_reason_or_none).
+        Never invents missing fields and never silently falls back to `fields`
+        when `field_definitions` is explicitly present as null, empty, or malformed.
+        """
+        if not isinstance(contract, dict):
+            return None, None, "MDU schema contract is malformed: expected a JSON object."
+
+        if "field_definitions" in contract:
+            raw_defs = contract.get("field_definitions")
+            err = cls._validate_field_definitions(raw_defs)
+            if err is not None:
+                return None, "field_definitions", err
+            return raw_defs, "field_definitions", None
+
+        if "fields" in contract:
+            raw_legacy = contract.get("fields")
+            if raw_legacy is None:
+                return None, "fields", "MDU schema legacy 'fields' is null."
+            if not isinstance(raw_legacy, list):
+                return None, "fields", "MDU schema legacy 'fields' is malformed: expected a list."
+            if not raw_legacy:
+                return None, "fields", "MDU schema legacy 'fields' is empty."
+            return raw_legacy, "fields", None
+
+        return None, None, "MDU schema contract is missing 'field_definitions' (and legacy 'fields')."
+
     def _check_mdu_contracts(
         self, manifest: Dict[str, Any], records: List[Dict[str, Any]]
     ) -> Dict[str, Any]:
@@ -594,18 +646,39 @@ class GeospatialExportCandidateService:
                     "reason": str(exc),
                 })
                 continue
+            if not isinstance(contract, dict):
+                results.append({
+                    "dataset_id": entry["datasetId"],
+                    "mdu_dataset_id": mdu_dataset_id,
+                    "status": "PENDING_SCHEMA_MAPPING",
+                    "reason": "MDU schema contract is malformed: expected a JSON object.",
+                })
+                continue
             if contract.get("dataset_id") not in (None, mdu_dataset_id):
                 raise CandidateRegistrationError(
                     f"MDU schema dataset ID does not match candidate '{entry['datasetId']}'."
                 )
-            local_fields = record["schema"].get("fields")
-            remote_fields = contract.get("fields")
-            if not isinstance(local_fields, list) or not isinstance(remote_fields, list):
+            local_schema = record.get("schema") if isinstance(record.get("schema"), dict) else {}
+            local_fields = (
+                local_schema.get("field_definitions")
+                if "field_definitions" in local_schema
+                else local_schema.get("fields")
+            )
+            remote_fields, remote_source, remote_error = self._extract_remote_schema_fields(contract)
+            if not isinstance(local_fields, list):
                 results.append({
                     "dataset_id": entry["datasetId"],
                     "mdu_dataset_id": mdu_dataset_id,
                     "status": "PENDING_SCHEMA_MAPPING",
                     "reason": "The GEV export schema is descriptive and has no typed field mapping for MDU comparison.",
+                })
+                continue
+            if remote_error is not None or remote_fields is None:
+                results.append({
+                    "dataset_id": entry["datasetId"],
+                    "mdu_dataset_id": mdu_dataset_id,
+                    "status": "PENDING_SCHEMA_MAPPING",
+                    "reason": remote_error or "MDU schema contract has no usable field definitions.",
                 })
                 continue
             if local_fields != remote_fields:
@@ -617,6 +690,7 @@ class GeospatialExportCandidateService:
                 "mdu_dataset_id": mdu_dataset_id,
                 "status": "PASS",
                 "schema_version": contract.get("schema_version") or contract.get("version"),
+                "schema_fields_source": remote_source,
             })
         pending = [item for item in results if item["status"] != "PASS"]
         return {

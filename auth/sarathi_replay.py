@@ -59,15 +59,10 @@ class SarathiReplayStore:
             storage_dir=os.environ.get("MASTERDB_STORAGE_DIR"),
         )
         self.database_url = resolved_url
-        connect_args = {}
-        if resolved_url.startswith("sqlite"):
-            connect_args = {"check_same_thread": False, "timeout": 30}
-            if resolved_url.startswith("sqlite:///"):
-                db_file = resolved_url[len("sqlite:///"):]
-                if db_file and db_file != ":memory:":
-                    os.makedirs(os.path.dirname(os.path.abspath(db_file)), exist_ok=True)
         try:
-            self._engine = create_engine(resolved_url, future=True, connect_args=connect_args)
+            from services.db_engine import get_shared_engine
+
+            self._engine = get_shared_engine(resolved_url)
             ensure_sarathi_replay_schema(self._engine)
         except SarathiReplayStorageError:
             raise

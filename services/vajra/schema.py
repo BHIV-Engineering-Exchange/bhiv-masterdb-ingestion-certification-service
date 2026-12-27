@@ -64,11 +64,12 @@ def is_sqlite_engine(engine: Engine) -> bool:
 
 
 def configure_vajra_engine(database_url: str) -> Engine:
-    """Create a SQLAlchemy Engine configured for the `vajra` namespace."""
-    engine = create_engine(database_url, future=True)
-    if is_sqlite_engine(engine):
-        engine = engine.execution_options(schema_translate_map={VAJRA_SCHEMA_NAME: None})
-    return engine
+    """Return a shared pooled SQLAlchemy Engine configured for the `vajra` namespace."""
+    from services.db_engine import get_shared_engine
+
+    if str(database_url).strip().lower().startswith("sqlite"):
+        return get_shared_engine(database_url, schema_translate_map={VAJRA_SCHEMA_NAME: None})
+    return get_shared_engine(database_url)
 
 
 def migrate_vajra_schema(engine: Engine) -> None:

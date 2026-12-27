@@ -19,10 +19,30 @@ mark it as a placeholder and keep the check permissive (log/flag rather than
 hard-fail), so MASTERDB never silently invents ontology it doesn't own.
 """
 import re
+import threading
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
 from services.mdu_client import MDUClient, MDUUnavailableError
+
+# Approved SchemaStatus values per MDU-OpenAPI-v1.json (DRAFT/RETIRED are non-approved).
+_APPROVED_SCHEMA_STATUSES = ("ACTIVE", "FROZEN")
+_SEMANTIC_METADATA_FIELDS = (
+    "id",
+    "canonical_id",
+    "version",
+    "status",
+    "domain_primary",
+    "domain_tags",
+    "trust_level",
+    "trust_verified_by",
+    "trust_verified_at",
+    "replay_compatibility",
+    "simulation_compatibility",
+    "schema_version",
+    "ingestion_reference",
+    "extended_metadata",
+)
 
 
 _UUID_RE = re.compile(
@@ -123,6 +143,39 @@ class MDUContractAdapter:
         # dataset endpoint accepts the string ID and returns the UUID, so we
         # resolve through that once per process and cache the result.
         self._id_resolution_cache: Dict[str, str] = {}
+        self._cache_lock = threading.Lock()
+
+    @staticmethod
+    def _select_approved_schema(schema: Any) -> Dict[str, Any]:
+        """Select the approved SchemaResponse from MDU's history list (ACTIVE > FROZEN).
+
+        Per MDU-OpenAPI-v1.json, GET /api/v1/schemas/dataset/{id} returns a list of
+        SchemaResponse objects carrying status in {DRAFT, ACTIVE, FROZEN, RETIRED}.
+        When records omit `status` (e.g. minimal fixtures), returns index 0 verbatim.
+        """
+        if isinstance(schema, dict):
+            return schema
+        if not isinstance(schema, list) or not schema:
+            return {}
+        dict_items = [item for item in schema if isinstance(item, dict)]
+        if not dict_items:
+            return {}
+        for preferred_status in _APPROVED_SCHEMA_STATUSES:
+            for item in dict_items:
+                if str(item.get("status") or "").upper() == preferred_status:
+                    return item
+        return dict_items[0]
+
+    @staticmethod
+    def extract_semantic_metadata(canonical_dataset: Dict[str, Any]) -> Dict[str, Any]:
+        """Preserve confirmed MDU-OpenAPI-v1.json DatasetResponse semantic fields verbatim."""
+        if not isinstance(canonical_dataset, dict):
+            return {}
+        return {
+            field_name: canonical_dataset[field_name]
+            for field_name in _SEMANTIC_METADATA_FIELDS
+            if field_name in canonical_dataset
+        }
 
     @staticmethod
     def _mdu_canonical_id(dataset_id: str) -> str:
@@ -139,8 +192,10 @@ class MDUContractAdapter:
         """
         if _UUID_RE.match(dataset_id):
             return dataset_id
-        if dataset_id in self._id_resolution_cache:
-            return self._id_resolution_cache[dataset_id]
+        with self._cache_lock:
+            cached = self._id_resolution_cache.get(dataset_id)
+        if cached:
+            return cached
 
         canonical = self.client.get_canonical_dataset(
             self._mdu_canonical_id(dataset_id), trace_id=trace_id
@@ -152,7 +207,8 @@ class MDUContractAdapter:
                 "return an 'id' field to resolve against schema/provenance "
                 "endpoints."
             )
-        self._id_resolution_cache[dataset_id] = resolved
+        with self._cache_lock:
+            self._id_resolution_cache[dataset_id] = resolved
         return resolved
 
     # -- placeholder-mode surface (unchanged behavior) -----------------------
@@ -195,9 +251,7 @@ class MDUContractAdapter:
         """
         resolved_id = self._resolve_mdu_id(dataset_id, trace_id=trace_id)
         schema = self.client.get_dataset_schema(resolved_id, trace_id=trace_id)
-        if isinstance(schema, list):
-            schema = schema[0] if schema else {}
-        return schema
+        return self._select_approved_schema(schema)
 
     def fetch_provenance_contract(self, dataset_id: str, trace_id: Optional[str] = None) -> Any:
         """
@@ -331,20 +385,60 @@ class MDUContractAdapter:
                 "known_gaps": self.known_gaps(),
             }
 
-        if isinstance(schema, list):
-            schema = schema[0] if schema else {}
-
+        selected = self._select_approved_schema(schema)
+        mdu_schema_status = selected.get("status")
+        compatibility_rules = selected.get("compatibility_rules")
         mdu_schema_version = str(
-            schema.get("schema_version") or schema.get("version") or ""
+            selected.get("schema_version") or selected.get("version") or ""
         )
+
+        # Reject explicitly unapproved MDU schema statuses (per MDU-OpenAPI-v1.json).
+        if mdu_schema_status and str(mdu_schema_status).upper() not in _APPROVED_SCHEMA_STATUSES:
+            return {
+                "source": "mdu-live",
+                "dataset_id": dataset_id,
+                "mdu_schema_version": mdu_schema_version,
+                "mdu_schema_status": str(mdu_schema_status),
+                "local_schema_version": local_schema_version,
+                "compatibility_rules": compatibility_rules,
+                "compatible": False,
+                "negotiation": "unapproved_schema_status",
+                "reason": (
+                    f"MDU schema status '{mdu_schema_status}' is not approved "
+                    f"(expected one of {list(_APPROVED_SCHEMA_STATUSES)})."
+                ),
+            }
+
         negotiation = self.negotiate_version(local_schema_version, mdu_schema_version)
-        return {
+
+        # Honor authoritative MDU backward_compatible=False on version drift.
+        if (
+            isinstance(compatibility_rules, dict)
+            and compatibility_rules.get("backward_compatible") is False
+            and negotiation.get("negotiation") == "minor_version_drift"
+        ):
+            breaking = compatibility_rules.get("breaking_changes") or []
+            negotiation = {
+                "compatible": False,
+                "negotiation": "mdu_breaking_change",
+                "reason": (
+                    f"MDU marks schema {mdu_schema_version} as not backward compatible"
+                    + (f": {breaking}" if breaking else ".")
+                ),
+            }
+
+        response: Dict[str, Any] = {
             "source": "mdu-live",
             "dataset_id": dataset_id,
             "mdu_schema_version": mdu_schema_version,
             "local_schema_version": local_schema_version,
             **negotiation,
         }
+        if mdu_schema_status is not None:
+            response["mdu_schema_status"] = str(mdu_schema_status)
+        if compatibility_rules is not None:
+            response["compatibility_rules"] = compatibility_rules
+        return response
 
     @staticmethod
     def negotiate_version(local_version: str, remote_version: str) -> Dict[str, Any]:

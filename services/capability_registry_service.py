@@ -72,6 +72,20 @@ class GrantPersistenceError(RuntimeError):
     """Raised when durable grant persistence fails or is non-atomic."""
 
 
+class CapabilityDataUnavailableError(RuntimeError):
+    """Raised when real data for a capability is unavailable and synthetic fallback is disallowed."""
+
+
+def _redact_grant_key(key: Optional[str]) -> str:
+    """Never emit raw grant tokens into logs or error messages."""
+    if not key or not isinstance(key, str):
+        return "<none>"
+    cleaned = key.strip()
+    if cleaned.startswith("grant-"):
+        return "[REDACTED_GRANT_TOKEN]"
+    return cleaned
+
+
 class CapabilityRegistryService:
     def __init__(
         self,
@@ -737,6 +751,22 @@ class CapabilityRegistryService:
             raise CapabilityNotFoundError(f"Capability '{capability_id}' not found.")
         return Capability.model_validate(data)
 
+    def get_capability_version(self, capability_id: str, capability_version: str) -> Capability:
+        """Resolve an exact registered capability version without silently substituting another version."""
+        version_clean = (capability_version or "").strip()
+        if not version_clean:
+            raise CapabilityNotFoundError(f"Capability '{capability_id}' version must be non-empty.")
+        version_key = self._version_key(capability_id, version_clean)
+        record = self.version_store.load(version_key)
+        if record:
+            return Capability.model_validate(record)
+        current_data = self.store.load(capability_id)
+        if current_data and current_data.get("capability_version") == version_clean:
+            return Capability.model_validate(current_data)
+        raise CapabilityNotFoundError(
+            f"Capability '{capability_id}' version '{version_clean}' not found."
+        )
+
     def get_capability_versions(self, capability_id: str) -> List[Capability]:
         current = self.get_capability(capability_id)
         versions = [
@@ -1145,7 +1175,7 @@ class CapabilityRegistryService:
             try:
                 data = self.grant_store.load(request_id_or_token)
             except Exception as exc:
-                logger.error("Authoritative grant store read error for '%s': %s", request_id_or_token, exc)
+                logger.error("Authoritative grant store read error for '%s': %s", _redact_grant_key(request_id_or_token), exc)
                 # Storage error: fail closed immediately and evict local cache
                 self._access_contracts.pop(request_id_or_token, None)
                 self._access_contract_actors.pop(request_id_or_token, None)
@@ -1190,7 +1220,7 @@ class CapabilityRegistryService:
             ):
                 logger.warning(
                     "Mismatched contract in grant store for key '%s'",
-                    request_id_or_token,
+                    _redact_grant_key(request_id_or_token),
                 )
                 self._access_contracts.pop(request_id_or_token, None)
                 self._access_contract_actors.pop(request_id_or_token, None)
@@ -1211,7 +1241,7 @@ class CapabilityRegistryService:
             try:
                 contract = AccessContract.model_validate(raw_contract)
             except Exception as exc:
-                logger.warning("Malformed AccessContract record in grant store for '%s': %s", request_id_or_token, exc)
+                logger.warning("Malformed AccessContract record in grant store for '%s': %s", _redact_grant_key(request_id_or_token), exc)
                 self._access_contracts.pop(request_id_or_token, None)
                 self._access_contract_actors.pop(request_id_or_token, None)
                 return None
@@ -1273,7 +1303,12 @@ class CapabilityRegistryService:
         capability_id: str,
         retrieve_req: CapabilityRetrieveRequest,
     ) -> CapabilityRetrieveResponse:
-        capability = self.get_capability(capability_id)
+        if retrieve_req.capability_version is not None:
+            requested_cap_version = retrieve_req.capability_version.strip()
+            capability = self.get_capability_version(capability_id, requested_cap_version)
+        else:
+            requested_cap_version = None
+            capability = self.get_capability(capability_id)
         if not capability:
             raise CapabilityNotFoundError(f"Capability '{capability_id}' not found.")
 
@@ -1338,6 +1373,25 @@ class CapabilityRegistryService:
         # Ensure grant authorizes the requested capability
         if contract.capability_id != capability_id:
             reason = f"Access contract '{contract.request_id}' was issued for '{contract.capability_id}', not '{capability_id}'."
+            self._emit_audit(
+                request_id=contract.request_id,
+                actor=actor,
+                application_id=retrieve_req.application_id or contract.application_id,
+                capability_id=capability_id,
+                action="DATA_RETRIEVAL",
+                result="DENIED",
+                reason=reason,
+                trace_id=retrieve_req.trace_id,
+                execution_id=retrieve_req.execution_id,
+            )
+            raise CapabilityAccessDeniedError(reason)
+
+        # Ensure grant authorizes the explicitly requested capability version
+        if requested_cap_version is not None and contract.capability_version != requested_cap_version:
+            reason = (
+                f"Access contract '{contract.request_id}' was issued for capability version "
+                f"'{contract.capability_version}', not '{requested_cap_version}'."
+            )
             self._emit_audit(
                 request_id=contract.request_id,
                 actor=actor,
@@ -1418,9 +1472,40 @@ class CapabilityRegistryService:
         # Execute data retrieval via DatasetRetrievalService & SQL store / VANA live / canonical generator
         provenance = self.retrieval_service.get_dataset_provenance(capability.dataset_id)
 
-        # Check retrieval readiness if package exists in package registry
+        # Check retrieval readiness using canonical deterministic package/version selection
         packages = self.package_registry.list_all()
-        package = next((p for p in packages if p.dataset_id == capability.dataset_id), None)
+        requested_dataset_version = (
+            retrieve_req.dataset_version.strip()
+            if retrieve_req.dataset_version is not None and retrieve_req.dataset_version.strip()
+            else None
+        )
+        if retrieve_req.dataset_version is not None and requested_dataset_version is None:
+            raise ValueError("dataset_version must be non-empty when provided.")
+        try:
+            package = DatasetRetrievalService._select_current_package(
+                packages,
+                capability.dataset_id,
+                dataset_version=requested_dataset_version,
+            )
+        except PackageNotFoundError as exc:
+            if requested_dataset_version is not None:
+                reason = (
+                    f"Dataset '{capability.dataset_id}' version '{requested_dataset_version}' "
+                    f"not found for capability '{capability_id}'."
+                )
+                self._emit_audit(
+                    request_id=contract.request_id,
+                    actor=actor,
+                    application_id=contract.application_id,
+                    capability_id=capability_id,
+                    action="DATA_RETRIEVAL",
+                    result="NOT_FOUND",
+                    reason=reason,
+                    trace_id=retrieve_req.trace_id,
+                    execution_id=retrieve_req.execution_id,
+                )
+                raise CapabilityNotFoundError(reason) from exc
+            package = None
         if package:
             is_demo_fixture = "[DEMO]" in capability.capability_name or "Demo" in capability.description
             is_registry_seeded_stub = (
@@ -1447,15 +1532,41 @@ class CapabilityRegistryService:
                     raise CapabilityAccessDeniedError(reason)
 
         is_synthetic = False
+        data_mode = "LIVE"
+        provenance_warning: Optional[str] = None
         payload_data = None
+        simulation_allowed = self._is_simulation_allowed(capability)
 
         is_earthquake_capability = (
             capability.capability_id == "cap-gev-earthquake-monitoring"
             or capability.dataset_id == "ds-gev-seismic-events"
         )
         if is_earthquake_capability:
+            if self.earthquake_observation_service is None and not simulation_allowed:
+                reason = (
+                    f"Real observation store for capability '{capability.capability_id}' is not configured "
+                    "and synthetic fallback is disabled."
+                )
+                self._emit_audit(
+                    request_id=contract.request_id,
+                    actor=actor,
+                    application_id=contract.application_id,
+                    capability_id=capability_id,
+                    action="DATA_RETRIEVAL",
+                    result="UNAVAILABLE",
+                    reason=reason,
+                    trace_id=retrieve_req.trace_id,
+                    execution_id=retrieve_req.execution_id,
+                )
+                raise CapabilityDataUnavailableError(reason)
             payload_data = self._get_earthquake_payload(retrieve_req.query_params or {})
-            is_synthetic = self.earthquake_observation_service is None
+            if self.earthquake_observation_service is None:
+                is_synthetic = True
+                data_mode = "SIMULATION_SYNTHETIC"
+                provenance_warning = "Simulated empty observation payload — live observation service not configured."
+            else:
+                is_synthetic = False
+                data_mode = "LIVE"
 
         if payload_data is None and self.sql_store is not None:
             try:
@@ -1467,37 +1578,109 @@ class CapabilityRegistryService:
                             break
                 if records:
                     payload_data = {"records": records, "record_count": len(records), "dataset_id": capability.dataset_id}
+                    data_mode = "SQL_STORE"
             except Exception as exc:
                 logger.warning("Could not query sql_store for target records: %s", exc)
 
         if payload_data is None and self.vana_client and self.vana_client.is_configured():
+            vana_matched = False
             try:
                 if (
                     capability.capability_id == "cap-vana-forest-cover"
                     or capability.dataset_id == "DS-FSI-ISFR-2023-FOREST-COVER"
                 ):
+                    vana_matched = True
                     payload_data = self.vana_client.get_forest_cover_records(retrieve_req.query_params)
                 elif (
                     capability.capability_id == "cap-vana-thane-creek-carbon"
                     or capability.dataset_id == "DS-VANA-THANE-CREEK-BLUE-CARBON"
                 ):
+                    vana_matched = True
                     payload_data = self.vana_client.get_carbon_thane_creek()
                 elif (
                     capability.capability_id == "cap-vana-spatial-layers"
                     or capability.dataset_id == "DS-VANA-SPATIAL-LAYERS"
                 ):
+                    vana_matched = True
                     layer_id = (retrieve_req.query_params or {}).get("layer_id", "sanctuary_boundary")
                     payload_data = self.vana_client.get_spatial_geojson(layer_id)
                 elif capability.capability_id == "cap-mangrove-monitoring":
+                    vana_matched = True
                     payload_data = self.vana_client.get_real_observations(retrieve_req.query_params)
+                if vana_matched and payload_data is not None:
+                    data_mode = "VANA_LIVE"
             except Exception as exc:
-                logger.warning("VANA live data retrieval fallback to canonical generator: %s", exc)
+                reason = f"VANA live data retrieval failed for capability '{capability.capability_id}': {exc}"
+                logger.warning(reason)
+                self._emit_audit(
+                    request_id=contract.request_id,
+                    actor=actor,
+                    application_id=contract.application_id,
+                    capability_id=capability_id,
+                    action="DATA_RETRIEVAL",
+                    result="UNAVAILABLE",
+                    reason=reason,
+                    trace_id=retrieve_req.trace_id,
+                    execution_id=retrieve_req.execution_id,
+                )
+                raise VanaUnavailableError(reason) from exc
+
+        if payload_data is None and capability.domain.lower() == "marketing":
+            sample_payload = self._load_cmo_sample_payload(retrieve_req.query_params or {})
+            if sample_payload is not None:
+                payload_data = sample_payload
+                is_synthetic = True
+                data_mode = "FILE_FIXTURE"
+                provenance_warning = "File-backed CMO sample dataset — not live BIQOS telemetry."
 
         if payload_data is None:
+            if not simulation_allowed:
+                reason = (
+                    f"Real data for capability '{capability.capability_id}' (dataset '{capability.dataset_id}') "
+                    "is currently unavailable. Synthetic fallback is disabled."
+                )
+                self._emit_audit(
+                    request_id=contract.request_id,
+                    actor=actor,
+                    application_id=contract.application_id,
+                    capability_id=capability_id,
+                    action="DATA_RETRIEVAL",
+                    result="UNAVAILABLE",
+                    reason=reason,
+                    trace_id=retrieve_req.trace_id,
+                    execution_id=retrieve_req.execution_id,
+                )
+                raise CapabilityDataUnavailableError(reason)
             is_synthetic = True
+            data_mode = "DEMO_FIXTURE" if "[DEMO]" in capability.capability_name else "SIMULATION_SYNTHETIC"
+            provenance_warning = (
+                "Simulated demo fixture payload — not live production data."
+                if data_mode == "DEMO_FIXTURE"
+                else "Simulated synthetic payload enabled via MASTERDB_ALLOW_SYNTHETIC_RETRIEVAL — not live production data."
+            )
             payload_data = self._generate_canonical_domain_payload(capability, retrieve_req.query_params)
 
         content_digest = hashlib.sha256(json.dumps(payload_data, sort_keys=True).encode()).hexdigest()
+
+        provenance_payload: Dict[str, Any] = {
+            "dataset_id": capability.dataset_id,
+            "dataset_version": package.dataset_version if package else capability.capability_version,
+            "package_id": package.package_id if package else None,
+            "capability_id": capability.capability_id,
+            "version": capability.capability_version,
+            "retrieval_timestamp": datetime.now(timezone.utc).isoformat(),
+            "content_digest_sha256": content_digest,
+            "is_synthetic": is_synthetic,
+            "data_mode": data_mode,
+            "masterdb_lineage": provenance.get("masterdb_lineage"),
+            "mdu_provenance": provenance.get("mdu_provenance"),
+            "source": capability.provenance.get("source", "MASTERDB Canonical Data Layer"),
+            "repository": capability.provenance.get("repository"),
+            "commit": capability.provenance.get("commit"),
+            "certification": capability.provenance.get("certification"),
+        }
+        if provenance_warning:
+            provenance_payload["warning"] = provenance_warning
 
         response = CapabilityRetrieveResponse(
             data=payload_data,
@@ -1510,20 +1693,7 @@ class CapabilityRegistryService:
                 "version": capability.capability_version,
             },
             contract_version=capability.contract_version,
-            provenance={
-                "dataset_id": capability.dataset_id,
-                "capability_id": capability.capability_id,
-                "version": capability.capability_version,
-                "retrieval_timestamp": datetime.now(timezone.utc).isoformat(),
-                "content_digest_sha256": content_digest,
-                "is_synthetic": is_synthetic,
-                "masterdb_lineage": provenance.get("masterdb_lineage"),
-                "mdu_provenance": provenance.get("mdu_provenance"),
-                "source": capability.provenance.get("source", "MASTERDB Canonical Data Layer"),
-                "repository": capability.provenance.get("repository"),
-                "commit": capability.provenance.get("commit"),
-                "certification": capability.provenance.get("certification"),
-            },
+            provenance=provenance_payload,
             content_digest_sha256=content_digest,
             request_id=contract.request_id,
             trace_id=retrieve_req.trace_id,
@@ -1531,7 +1701,7 @@ class CapabilityRegistryService:
             access_metadata={
                 "application_id": contract.application_id,
                 "purpose": contract.purpose,
-                "access_token": contract.access_token,
+                "access_token": "[REDACTED]",
                 "authorization_status": "AUTHORIZED",
                 "timestamp": datetime.now(timezone.utc).isoformat(),
                 "expires_at": contract.expires_at,
@@ -1545,7 +1715,7 @@ class CapabilityRegistryService:
             capability_id=capability.capability_id,
             action="DATA_RETRIEVAL",
             result="SUCCESS",
-            reason=f"Data retrieved successfully via TANTRA access contract boundary (synthetic={is_synthetic}).",
+            reason=f"Data retrieved successfully via TANTRA access contract boundary (synthetic={is_synthetic}, mode={data_mode}).",
             trace_id=retrieve_req.trace_id,
             execution_id=retrieve_req.execution_id,
         )
@@ -1620,6 +1790,55 @@ class CapabilityRegistryService:
             "offset": offset,
             "observations": observations,
         }
+
+    @staticmethod
+    def _is_simulation_allowed(capability: Capability) -> bool:
+        """Allow synthetic/fixture payloads only when explicitly enabled or for [DEMO] fixtures."""
+        env_flag = os.getenv("MASTERDB_ALLOW_SYNTHETIC_RETRIEVAL", "").strip().lower()
+        if env_flag in ("1", "true", "yes"):
+            return True
+        return "[DEMO]" in (capability.capability_name or "")
+
+    @staticmethod
+    def _load_cmo_sample_payload(params: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        """Load file-backed CMO sample records when present; return None if absent."""
+        raw_path = Path(__file__).resolve().parent.parent / "datasets" / "cmo" / "cmo_marketing_sample_valid.json"
+        if not raw_path.is_file():
+            return None
+        now = datetime.now(timezone.utc).isoformat()
+        try:
+            with open(raw_path, "r", encoding="utf-8") as fh:
+                raw_data = json.load(fh)
+            records = raw_data.get("records", [])
+            ch = params.get("channel")
+            st = params.get("status")
+            if ch:
+                records = [r for r in records if str(r.get("channel")).lower() == str(ch).lower()]
+            if st:
+                records = [r for r in records if str(r.get("status")).upper() == str(st).upper()]
+            min_roas = params.get("min_roas")
+            if min_roas is not None:
+                records = [r for r in records if float(r.get("roas", 0)) >= float(min_roas)]
+            lim = int(params.get("limit", 100))
+            records = records[:lim]
+            total_spend = sum(float(r.get("spend_usd", 0)) for r in records)
+            total_rev = sum(float(r.get("revenue_usd", 0)) for r in records)
+            overall_roas = round(total_rev / total_spend, 2) if total_spend > 0 else 0.0
+            return {
+                "dataset_id": "ds-cmo-marketing-001",
+                "capability_id": "cap-cmo-marketing-intelligence",
+                "record_count": len(records),
+                "summary": {
+                    "total_spend_usd": total_spend,
+                    "total_revenue_usd": total_rev,
+                    "overall_roas": overall_roas,
+                },
+                "records": records,
+                "timestamp": now,
+            }
+        except Exception as exc:
+            logger.warning("Error reading CMO sample records: %s", exc)
+            return None
 
     def _generate_canonical_domain_payload(self, capability: Capability, params: Dict[str, Any]) -> Dict[str, Any]:
         """Generate domain payload proving generic capability model works for any domain."""
