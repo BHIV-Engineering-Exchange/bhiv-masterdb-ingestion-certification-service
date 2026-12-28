@@ -19,6 +19,7 @@ from fastapi.testclient import TestClient
 import main
 from services import startup_config
 from services.artifact_store import ArtifactStore
+from services.crypto_audit_emitter import CryptoAuditEmitter
 from services.sql_artifact_store import SqlArtifactStore
 
 
@@ -246,9 +247,13 @@ def test_ready_probe_in_production_fails_when_in_memory(monkeypatch):
 
 def test_ready_probe_in_production_succeeds_with_verified_store(monkeypatch, tmp_path):
     monkeypatch.setenv("ENVIRONMENT", "production")
-    db_file = tmp_path / "ready_probe.db"
-    store = SqlArtifactStore(f"sqlite:///{db_file}", store_name="bcaes_registry")
+    db_url = f"sqlite:///{tmp_path / 'ready_probe.db'}"
+    store = SqlArtifactStore(db_url, store_name="bcaes_registry")
+    grant_store = SqlArtifactStore(db_url, store_name="access_grants")
+    audit_store = SqlArtifactStore(db_url, store_name="audit_records")
     monkeypatch.setattr(main.bcaes_registry_service._store, "_artifact_store", store)
+    monkeypatch.setattr(main.capability_registry_service, "grant_store", grant_store)
+    monkeypatch.setattr(main.app.state, "audit_emitter", CryptoAuditEmitter(store=audit_store))
 
     client = TestClient(main.app)
     resp = client.get("/ready")
@@ -256,6 +261,8 @@ def test_ready_probe_in_production_succeeds_with_verified_store(monkeypatch, tmp
     data = resp.json()
     assert data["status"] == "ok"
     assert data["checks"]["persistence"] == "ok"
+    assert data["checks"]["grant_store"] == "ok"
+    assert data["checks"]["crypto_audit"] == "ok"
 
 
 def test_ready_probe_in_production_fails_when_persistence_broken(monkeypatch):

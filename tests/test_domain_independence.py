@@ -13,7 +13,10 @@ def _get_token(actor="domain-tester"):
     return get_test_token(actor=actor, roles=["ecosystem-reader"])
 
 
-def test_domain_independence_across_varied_domains():
+def test_domain_independence_across_varied_domains(monkeypatch):
+    # These synthetic domain capabilities have no live SQL backing; opt in explicitly
+    # to simulation mode to verify the domain-independent integration contract.
+    monkeypatch.setenv("MASTERDB_ALLOW_SYNTHETIC_RETRIEVAL", "true")
     token = _get_token()
 
     # Register capabilities in non-geospatial domains
