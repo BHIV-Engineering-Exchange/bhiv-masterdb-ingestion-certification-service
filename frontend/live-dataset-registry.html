@@ -53,6 +53,7 @@
         <a href="/earthquakes/map">Earthquake Map</a>
       </div>
       <div class="auth-bar">
+        <span id="freshness-pill" class="user-pill hidden"></span>
         <span id="user-pill" class="user-pill hidden"></span>
         <button id="login-btn" class="btn-primary hidden">Sign in with company account</button>
         <button id="refresh" class="hidden">Refresh</button>
@@ -88,6 +89,7 @@
     <script>
       const apiBase = location.origin.replace(/\/$/, '');
       const statusEl = document.getElementById('status');
+      const freshnessPill = document.getElementById('freshness-pill');
       const signedOutPanel = document.getElementById('signed-out-panel');
       const controlsEl = document.getElementById('controls');
       const datasetsEl = document.getElementById('datasets');
@@ -259,6 +261,23 @@
         datasetsEl.querySelectorAll('[data-verify]').forEach(b => b.onclick = () => verifyService(b.dataset.verify, b.dataset.name));
       }
 
+      let lastRefreshedMs = null;
+      const STALE_THRESHOLD_MS = 5 * 60 * 1000;
+
+      function updateFreshnessUI(isStaleOverride) {
+        if (!lastRefreshedMs) {
+          freshnessPill.classList.add('hidden');
+          return;
+        }
+        const stale = Boolean(isStaleOverride) || (Date.now() - lastRefreshedMs > STALE_THRESHOLD_MS);
+        const iso = new Date(lastRefreshedMs).toISOString();
+        freshnessPill.textContent = stale ? `STALE · ${iso}` : `Refreshed ${iso}`;
+        freshnessPill.classList.remove('hidden');
+        if (stale && allDatasets.length) {
+          setBanner(`Stale data warning: showing snapshot from ${iso}. Click Refresh to reload.`, 'warn');
+        }
+      }
+
       async function loadDatasets() {
         setBanner('Loading dataset registry…');
         try {
@@ -270,13 +289,20 @@
           if (!registry.ok) throw Error('Registry API returned ' + registry.status);
           const data = await registry.json();
           allDatasets = Array.isArray(data.datasets) ? data.datasets : [];
+          lastRefreshedMs = data.generated_at ? Date.parse(data.generated_at) || Date.now() : Date.now();
           renderDatasets();
+          updateFreshnessUI(false);
           setBanner(`${data.count} datasets loaded. Status and data mode distinguish live feeds from static snapshots.`);
         } catch (e) {
           if (!currentSession) return;
+          if (allDatasets.length) {
+            updateFreshnessUI(true);
+            return;
+          }
           setBanner(e.message, 'error');
         }
       }
+      setInterval(() => { if (currentSession && lastRefreshedMs) updateFreshnessUI(false); }, 60000);
 
       async function loadPreview(endpoint, name) {
         try {

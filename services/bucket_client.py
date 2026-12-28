@@ -16,6 +16,8 @@ from typing import Any, Dict, Optional
 
 import httpx
 
+from utils.trace import normalize_trace_id
+
 logger = logging.getLogger("masterdb")
 
 
@@ -32,13 +34,15 @@ class BucketClient:
     def is_configured(self) -> bool:
         return bool(self.base_url)
 
-    def _headers(self) -> Dict[str, str]:
+    def _headers(self, trace_id: Optional[str] = None) -> Dict[str, str]:
         headers = {"Content-Type": "application/json", "Accept": "application/json"}
         if self.api_key:
             headers["X-API-Key"] = self.api_key
+        if trace_id:
+            headers["X-Trace-Id"] = normalize_trace_id(trace_id)
         return headers
 
-    def _request(self, method: str, path: str, **kwargs: Any) -> Any:
+    def _request(self, method: str, path: str, trace_id: Optional[str] = None, **kwargs: Any) -> Any:
         if not self.is_configured():
             raise BucketUnavailableError(
                 "Bucket client is not configured (PRAVAH_BHIV_BUCKET missing)."
@@ -46,7 +50,7 @@ class BucketClient:
         url = f"{self.base_url}{path}"
         try:
             with httpx.Client(timeout=self.timeout_seconds) as client:
-                response = client.request(method, url, headers=self._headers(), **kwargs)
+                response = client.request(method, url, headers=self._headers(trace_id=trace_id), **kwargs)
                 response.raise_for_status()
                 return response.json()
         except httpx.HTTPStatusError as exc:
@@ -58,27 +62,27 @@ class BucketClient:
 
     # -- evidence / artifact storage ------------------------------------------
 
-    def store_evidence(self, evidence_id: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+    def store_evidence(self, evidence_id: str, payload: Dict[str, Any], trace_id: Optional[str] = None) -> Dict[str, Any]:
         """Store a replayable evidence artifact in Bucket."""
-        return self._request("POST", "/evidence", json={"evidence_id": evidence_id, **payload})
+        return self._request("POST", "/evidence", trace_id=trace_id, json={"evidence_id": evidence_id, **payload})
 
-    def get_evidence(self, evidence_id: str) -> Dict[str, Any]:
+    def get_evidence(self, evidence_id: str, trace_id: Optional[str] = None) -> Dict[str, Any]:
         """Retrieve a stored evidence artifact from Bucket."""
-        return self._request("GET", f"/evidence/{evidence_id}")
+        return self._request("GET", f"/evidence/{evidence_id}", trace_id=trace_id)
 
-    def store_provenance(self, dataset_id: str, provenance: Dict[str, Any]) -> Dict[str, Any]:
+    def store_provenance(self, dataset_id: str, provenance: Dict[str, Any], trace_id: Optional[str] = None) -> Dict[str, Any]:
         """Store a provenance record for a dataset."""
-        return self._request("POST", "/provenance", json={"dataset_id": dataset_id, **provenance})
+        return self._request("POST", "/provenance", trace_id=trace_id, json={"dataset_id": dataset_id, **provenance})
 
-    def get_provenance(self, dataset_id: str) -> Dict[str, Any]:
+    def get_provenance(self, dataset_id: str, trace_id: Optional[str] = None) -> Dict[str, Any]:
         """Retrieve stored provenance for a dataset."""
-        return self._request("GET", f"/provenance/{dataset_id}")
+        return self._request("GET", f"/provenance/{dataset_id}", trace_id=trace_id)
 
     # -- health / observability passthrough -----------------------------------
 
-    def health(self) -> Dict[str, Any]:
+    def health(self, trace_id: Optional[str] = None) -> Dict[str, Any]:
         """Check Bucket health. Returns dict or raises BucketUnavailableError."""
-        return self._request("GET", "/health")
+        return self._request("GET", "/health", trace_id=trace_id)
 
     def status(self) -> Dict[str, Any]:
         return {

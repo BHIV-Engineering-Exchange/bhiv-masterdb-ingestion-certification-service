@@ -166,7 +166,22 @@ def test_rs256_vajra_intelligence_events_and_permission_status(rs256_env):
 # 2. Positive RS256 Integration Test: Complete 4-Step TANTRA Capability Flow
 # ---------------------------------------------------------------------------
 
-def test_rs256_complete_tantra_capability_authorization_flow(rs256_env):
+def test_rs256_complete_tantra_capability_authorization_flow(rs256_env, monkeypatch, tmp_path):
+    from services.sql_artifact_store import SqlArtifactStore
+
+    # Stage 5B hard-denies synthetic/[DEMO] fallback in production. Provide an isolated
+    # SQL-backed dataset fixture so the full RS256 flow exercises real live storage
+    # while keeping ENVIRONMENT=production intact.
+    sql_store = SqlArtifactStore(f"sqlite:///{tmp_path / 'rs256_mangrove.db'}", store_name="capabilities")
+    sql_store.persist_target_dataset(
+        target_database="relational_db",
+        dataset_id="ds-mangrove-001",
+        source_format="json",
+        records=[{"region": "sundarbans", "canopy_density": 0.84, "biomass_index": 1.42}],
+        metadata={"dataset_version": "1.0.0"},
+    )
+    monkeypatch.setattr(main.capability_registry_service, "sql_store", sql_store)
+
     client = rs256_env["client"]
     def _hdr():
         return {"Authorization": f"Bearer {_sign_rs256_jwt(rs256_env['priv_pem'])}"}
@@ -217,7 +232,32 @@ def test_rs256_complete_tantra_capability_authorization_flow(rs256_env):
     assert retrieve_resp.status_code == 200, retrieve_resp.text
     retrieve_body = retrieve_resp.json()
     assert retrieve_body["capability"]["capability_id"] == "cap-mangrove-monitoring"
-    assert retrieve_body["data"] is not None
+    assert retrieve_body["provenance"]["is_synthetic"] is False
+    assert retrieve_body["provenance"]["data_mode"] == "SQL_STORE"
+    assert retrieve_body["data"]["record_count"] == 1
+
+    # Negative check: unbacked [DEMO] capability still fails closed (503) in production
+    unbacked_grant_resp = client.post(
+        "/tantra/access/request",
+        headers=_hdr(),
+        json={
+            "application_id": "TANTRA",
+            "capability_id": "cap-maritime-cargo",
+            "purpose": "maritime_logistics",
+        },
+    )
+    assert unbacked_grant_resp.status_code == 200, unbacked_grant_resp.text
+    unbacked_grant = unbacked_grant_resp.json()
+    unbacked_retrieve = client.post(
+        "/tantra/capabilities/cap-maritime-cargo/retrieve",
+        headers=_hdr(),
+        json={
+            "application_id": "TANTRA",
+            "access_token": unbacked_grant["access_token"],
+            "request_id": unbacked_grant["request_id"],
+        },
+    )
+    assert unbacked_retrieve.status_code == 503
 
 
 # ---------------------------------------------------------------------------

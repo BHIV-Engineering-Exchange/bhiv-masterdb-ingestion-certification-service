@@ -27,6 +27,7 @@
   <header>
     <strong>USGS Earthquakes</strong>
     <a href="/live-datasets/registry">Dataset Registry</a>
+    <span id="freshness-pill" class="user-pill hidden"></span>
     <span id="user-pill" class="user-pill hidden"></span>
     <button id="login-btn" class="btn-primary hidden">Sign in with company account</button>
     <button id="refresh" class="hidden">Load observations</button>
@@ -46,6 +47,7 @@
     L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {attribution: '&copy; OpenStreetMap'}).addTo(map);
     const markers = L.layerGroup().addTo(map);
     const statusEl = document.getElementById('status');
+    const freshnessPill = document.getElementById('freshness-pill');
     const rowsEl = document.getElementById('rows');
     const userPill = document.getElementById('user-pill');
     const loginBtn = document.getElementById('login-btn');
@@ -56,6 +58,22 @@
     let ssoStatus = null;
     let currentSession = null;
     let lastPayload = null;
+    let lastRefreshedMs = null;
+    const STALE_THRESHOLD_MS = 5 * 60 * 1000;
+
+    function updateFreshnessUI(isStaleOverride) {
+      if (!lastRefreshedMs) {
+        freshnessPill.classList.add('hidden');
+        return;
+      }
+      const stale = Boolean(isStaleOverride) || (Date.now() - lastRefreshedMs > STALE_THRESHOLD_MS);
+      const iso = new Date(lastRefreshedMs).toISOString();
+      freshnessPill.textContent = stale ? `STALE · ${iso}` : `Refreshed ${iso}`;
+      freshnessPill.classList.remove('hidden');
+      if (stale && lastPayload) {
+        setStatus(`Stale data warning: showing snapshot from ${iso}. Click Load observations to refresh.`, 'warn');
+      }
+    }
 
     const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
     const getCookie = name => {
@@ -116,19 +134,26 @@
         if (!r.ok) throw new Error('API returned ' + r.status);
         const data = await r.json();
         lastPayload = data;
+        lastRefreshedMs = Date.now();
         downloadBtn.disabled = !(Array.isArray(data.observations) && data.observations.length);
         markers.clearLayers();
         rowsEl.innerHTML = '';
         for (const e of (data.observations || [])) {
           const fields = `<b>${esc(e.place || e.event_id)}</b><br>Magnitude: ${esc(e.magnitude)}<br>Depth: ${esc(e.depth_km)} km<br>Time: ${esc(e.event_time_utc)}<br>Coordinates: ${esc(e.latitude)}, ${esc(e.longitude)}<br><a href="${esc(e.source_url)}" target="_blank" rel="noopener">USGS source</a>`;
           L.circleMarker([e.latitude, e.longitude], {radius: Math.max(4, Math.min(14, (Number(e.magnitude) || 1) * 2)), color: '#bb2d3b'}).bindPopup(fields).addTo(markers);
-          rowsEl.insertAdjacentHTML('beforeend', `<tr><td>${esc(e.event_id)}</td><td>${esc(e.place)}</td><td>${esc(e.magnitude)}</td><td>${esc(e.depth_km)}</td><td>${esc(e.event_time_utc)}</td><td>${esc(e.latitude)}, ${esc(e.longitude)}</td><td><a href="${esc(e.source_url)}" target="_blank" rel="noopener">USGS</a></td></tr>`);
+          rowsEl.insertAdjacentHTML('beforeend', `<tr><td>${esc(e.event_id)}</td><td>${esc(e.place)}</td><td>${esc(e.magnitude)}</td><td>${esc(e.depth_km)} km</td><td>${esc(e.event_time_utc)}</td><td>${esc(e.latitude)}, ${esc(e.longitude)}</td><td><a href="${esc(e.source_url)}" target="_blank" rel="noopener">USGS</a></td></tr>`);
         }
+        updateFreshnessUI(false);
         setStatus(`${data.count} stored observations loaded.`);
       } catch (e) {
+        if (lastPayload) {
+          updateFreshnessUI(true);
+          return;
+        }
         setStatus(e.message, 'error');
       }
     }
+    setInterval(() => { if (currentSession && lastRefreshedMs) updateFreshnessUI(false); }, 60000);
 
     function downloadJson() {
       if (!lastPayload) return;

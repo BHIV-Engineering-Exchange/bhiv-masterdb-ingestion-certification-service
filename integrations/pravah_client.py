@@ -13,6 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from middleware.circuit_breaker import CircuitBreaker, CircuitBreakerError
 from models_pravah import PravahEvent
+from utils.trace import normalize_trace_id
 
 logger = logging.getLogger("masterdb.pravah_client")
 
@@ -79,11 +80,13 @@ class PravahClient:
 
         def _dispatch() -> PravahPublishResponse:
             url = f"{self.endpoint}/api/v1/events"
-            resp = requests.post(
-                url,
-                json=event.model_dump(),
-                timeout=self.timeout_seconds,
-            )
+            post_kwargs: Dict[str, Any] = {
+                "json": event.model_dump(),
+                "timeout": self.timeout_seconds,
+            }
+            if event.correlation_id:
+                post_kwargs["headers"] = {"X-Trace-Id": normalize_trace_id(event.correlation_id)}
+            resp = requests.post(url, **post_kwargs)
             resp.raise_for_status()
             data = resp.json()
             return PravahPublishResponse(

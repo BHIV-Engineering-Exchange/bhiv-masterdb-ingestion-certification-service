@@ -1,6 +1,7 @@
 import json
 import logging
 import os
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -407,11 +408,18 @@ def _is_governance_v1_path(path: str) -> bool:
 
 @app.middleware("http")
 async def request_id_middleware(request: Request, call_next):
-    request_id = uuid4().hex
+    from utils.trace import normalize_trace_id
+
+    inbound_trace = (
+        request.headers.get("X-Trace-Id")
+        or request.headers.get("X-Correlation-Id")
+        or request.headers.get("X-Request-Id")
+    )
+    request_id = normalize_trace_id(inbound_trace) if inbound_trace else uuid4().hex
     request.state.request_id = request_id
     response = await call_next(request)
     response.headers["X-Request-ID"] = request_id
-    if _is_governance_v1_path(request.url.path) and "X-Trace-ID" not in response.headers:
+    if "X-Trace-ID" not in response.headers:
         response.headers["X-Trace-ID"] = request_id
     return response
 
@@ -472,19 +480,26 @@ logger.info(startup_config.summarize_for_startup_log(_startup_config_report))
 # ---------------------------------------------------------------------------
 
 
+def _sanitize_request_path(path: str) -> str:
+    """Redact raw grant tokens from URL paths before returning or logging errors."""
+    return re.sub(r"grant-[A-Za-z0-9_-]+", "[REDACTED_GRANT_TOKEN]", str(path))
+
+
 def _error_body(request: Request, error_type: str, message: str) -> Dict[str, Any]:
-    return {"error": {"type": error_type, "message": message, "path": request.url.path}}
+    return {"error": {"type": error_type, "message": message, "path": _sanitize_request_path(request.url.path)}}
 
 
 @app.exception_handler(HTTPException)
 async def http_exception_handler(request: Request, exc: HTTPException) -> JSONResponse:
     req_id = getattr(request.state, "request_id", "unavailable")
+    safe_path = _sanitize_request_path(request.url.path)
+    safe_detail = _sanitize_request_path(exc.detail) if isinstance(exc.detail, str) else exc.detail
     logger.warning(
         "HTTPException request_id=%s %s at %s: %s",
         req_id,
         exc.status_code,
-        request.url.path,
-        exc.detail,
+        safe_path,
+        safe_detail,
     )
     if _is_governance_v1_path(request.url.path):
         return JSONResponse(
@@ -493,15 +508,15 @@ async def http_exception_handler(request: Request, exc: HTTPException) -> JSONRe
                 "status": "error",
                 "error_type": "HTTPException",
                 "status_code": exc.status_code,
-                "detail": exc.detail,
+                "detail": safe_detail,
                 "trace_id": req_id,
-                "path": request.url.path,
+                "path": safe_path,
             },
             headers={"X-Request-ID": req_id, "X-Trace-ID": req_id},
         )
     return JSONResponse(
         status_code=exc.status_code,
-        content=_error_body(request, "http_error", exc.detail),
+        content=_error_body(request, "http_error", safe_detail),
         headers={"X-Request-ID": req_id},
     )
 
@@ -511,7 +526,8 @@ from fastapi.exceptions import RequestValidationError
 
 @app.exception_handler(RequestValidationError)
 async def validation_exception_handler(request: Request, exc: RequestValidationError) -> JSONResponse:
-    logger.warning("Validation error at %s: %s", request.url.path, exc.errors())
+    safe_path = _sanitize_request_path(request.url.path)
+    logger.warning("Validation error at %s: %s", safe_path, _sanitize_request_path(str(exc.errors())))
     errors = exc.errors()
     if _is_governance_v1_path(request.url.path):
         req_id = getattr(request.state, "request_id", "unavailable")
@@ -531,30 +547,32 @@ async def validation_exception_handler(request: Request, exc: RequestValidationE
                 "status_code": 422,
                 "detail": "Inbound request schema violated MasterDB contract specifications.",
                 "validation_errors": formatted_errors,
-                "path": request.url.path,
+                "path": safe_path,
             },
             headers={"X-Request-ID": req_id, "X-Trace-ID": req_id},
         )
     msg = "; ".join(f"{'.'.join(str(loc) for loc in err.get('loc', []))}: {err.get('msg')}" for err in errors)
     return JSONResponse(
         status_code=422,
-        content=_error_body(request, "validation_error", msg or "Request validation failed."),
+        content=_error_body(request, "validation_error", _sanitize_request_path(msg or "Request validation failed.")),
     )
 
 
 @app.exception_handler(GovernanceSecurityError)
 async def governance_security_error_handler(request: Request, exc: GovernanceSecurityError) -> JSONResponse:
     req_id = getattr(request.state, "request_id", "unavailable")
-    logger.warning("GovernanceSecurityError [%s] at %s: %s", exc.status_code, request.url.path, exc.message)
+    safe_path = _sanitize_request_path(request.url.path)
+    safe_message = _sanitize_request_path(exc.message)
+    logger.warning("GovernanceSecurityError [%s] at %s: %s", exc.status_code, safe_path, safe_message)
     return JSONResponse(
         status_code=exc.status_code,
         content={
             "status": "error",
             "error_type": type(exc).__name__,
             "status_code": exc.status_code,
-            "detail": exc.message,
+            "detail": safe_message,
             "trace_id": req_id,
-            "path": request.url.path,
+            "path": safe_path,
         },
         headers={"X-Request-ID": req_id, "X-Trace-ID": req_id},
     )
@@ -562,16 +580,19 @@ async def governance_security_error_handler(request: Request, exc: GovernanceSec
 
 @app.exception_handler(PermissionError)
 async def permission_error_handler(request: Request, exc: PermissionError) -> JSONResponse:
-    logger.warning("PermissionError at %s: %s", request.url.path, exc)
+    safe_path = _sanitize_request_path(request.url.path)
+    safe_message = _sanitize_request_path(str(exc) or "DENY:FORBIDDEN")
+    logger.warning("PermissionError at %s: %s", safe_path, safe_message)
     return JSONResponse(
         status_code=403,
-        content=_error_body(request, "auth_error", str(exc) or "DENY:FORBIDDEN"),
+        content=_error_body(request, "auth_error", safe_message),
     )
 
 
 @app.exception_handler(Exception)
 async def unhandled_exception_handler(request: Request, exc: Exception) -> JSONResponse:
-    logger.error("Unhandled exception at %s: %s", request.url.path, exc, exc_info=True)
+    safe_path = _sanitize_request_path(request.url.path)
+    logger.error("Unhandled exception at %s: %s", safe_path, _sanitize_request_path(str(exc)), exc_info=True)
     if _is_governance_v1_path(request.url.path):
         req_id = getattr(request.state, "request_id", "unavailable")
         return JSONResponse(
@@ -582,7 +603,7 @@ async def unhandled_exception_handler(request: Request, exc: Exception) -> JSONR
                 "status_code": 500,
                 "detail": "An internal boundary error occurred.",
                 "trace_id": req_id,
-                "path": request.url.path,
+                "path": safe_path,
             },
             headers={"X-Request-ID": req_id, "X-Trace-ID": req_id},
         )
@@ -2061,32 +2082,53 @@ def reference_dataset(request: ReferenceRequest, identity: AuthIdentity = Depend
 
 
 @app.post("/evidence/{evidence_id}")
-def store_evidence(evidence_id: str, request: dict, identity: AuthIdentity = Depends(get_identity)) -> dict:
+def store_evidence(
+    evidence_id: str,
+    request_body: dict,
+    request: Request,
+    identity: AuthIdentity = Depends(get_identity),
+) -> dict:
     """Persist an evidence record to the configured bucket (Phase 8).
 
     The evidence_id is placed in the path per spec §4.1. The request body
     is forwarded as the evidence payload.
     """
+    trace_id = getattr(request.state, "request_id", None)
     try:
-        return bucket_client.store_evidence(evidence_id=evidence_id, payload=request)
+        return bucket_client.store_evidence(
+            evidence_id=evidence_id,
+            payload=request_body,
+            trace_id=trace_id,
+        )
     except BucketUnavailableError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 
 @app.get("/evidence/{evidence_id}")
-def retrieve_evidence(evidence_id: str) -> dict:
+def retrieve_evidence(evidence_id: str, request: Request) -> dict:
     """Retrieve a stored evidence artifact from the configured bucket (Phase 8)."""
+    trace_id = getattr(request.state, "request_id", None)
     try:
-        return bucket_client.get_evidence(evidence_id)
+        return bucket_client.get_evidence(evidence_id, trace_id=trace_id)
     except BucketUnavailableError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 
 @app.post("/provenance/{dataset_id}")
-def store_provenance(dataset_id: str, request: dict, identity: AuthIdentity = Depends(get_identity)) -> dict:
+def store_provenance(
+    dataset_id: str,
+    request_body: dict,
+    request: Request,
+    identity: AuthIdentity = Depends(get_identity),
+) -> dict:
     """Persist a provenance record for a dataset to the configured bucket (Phase 8)."""
+    trace_id = getattr(request.state, "request_id", None)
     try:
-        return bucket_client.store_provenance(dataset_id=dataset_id, provenance=request)
+        return bucket_client.store_provenance(
+            dataset_id=dataset_id,
+            provenance=request_body,
+            trace_id=trace_id,
+        )
     except BucketUnavailableError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 
@@ -3062,13 +3104,18 @@ def metrics() -> Any:
 
 
 @app.post("/observability/push-to-insightbridge")
-def push_to_insightbridge(identity: AuthIdentity = Depends(get_identity)) -> dict:
+def push_to_insightbridge(
+    request: Request,
+    identity: AuthIdentity = Depends(get_identity),
+) -> dict:
     from services.insightbridge_client import InsightBridgeClient, InsightBridgeUnavailableError
 
+    trace_id = getattr(request.state, "request_id", None)
     client = InsightBridgeClient()
     if not client.is_configured():
         return {
             "pushed": False,
+            "trace_id": trace_id,
             "reason": "PRAVAH_BHIV_INSIGHT_FLOW_BRIDGE is not set in this environment.",
         }
     try:
@@ -3076,12 +3123,13 @@ def push_to_insightbridge(identity: AuthIdentity = Depends(get_identity)) -> dic
             source="masterdb",
             metric_type="registry_summary",
             data=bcaes_registry_service.registry_summary(),
+            trace_id=trace_id,
         )
-        audit_logger.info("insightbridge.push actor=%s status=ok", identity.actor)
-        return {"pushed": True, "insightbridge_response": result}
+        audit_logger.info("insightbridge.push actor=%s status=ok trace_id=%s", identity.actor, trace_id)
+        return {"pushed": True, "trace_id": trace_id, "insightbridge_response": result}
     except InsightBridgeUnavailableError as exc:
-        audit_logger.info("insightbridge.push actor=%s status=failed error=%s", identity.actor, exc)
-        return {"pushed": False, "reason": str(exc)}
+        audit_logger.info("insightbridge.push actor=%s status=failed trace_id=%s error=%s", identity.actor, trace_id, exc)
+        return {"pushed": False, "trace_id": trace_id, "reason": str(exc)}
 
 
 # ---------------------------------------------------------------------------
@@ -3340,9 +3388,14 @@ def get_access_contract_audit(
     identity: AuthIdentity = Depends(get_identity),
 ) -> AccessContract:
     """Audit & evidence lookup for capability access contract decisions."""
+    if request_id.strip().startswith("grant-"):
+        raise HTTPException(
+            status_code=400,
+            detail="Path parameter must be request_id, not a raw access_token.",
+        )
     contract = capability_registry_service.get_access_contract(request_id)
     if contract is None:
-        raise HTTPException(status_code=404, detail=f"Access contract with request_id '{request_id}' not found.")
+        raise HTTPException(status_code=404, detail="Access contract not found.")
 
     # Restrict audit access: Only bhiv-admin or the grant owner may audit this contract
     grant_actor = capability_registry_service.get_access_contract_actor(request_id)
@@ -3367,9 +3420,14 @@ def revoke_access_contract(
     identity: AuthIdentity = Depends(get_identity),
 ) -> dict:
     """Revoke an active access contract immediately."""
+    if request_id.strip().startswith("grant-"):
+        raise HTTPException(
+            status_code=400,
+            detail="Path parameter must be request_id, not a raw access_token.",
+        )
     contract = capability_registry_service.get_access_contract(request_id)
     if contract is None:
-        raise HTTPException(status_code=404, detail=f"Access contract '{request_id}' not found.")
+        raise HTTPException(status_code=404, detail="Access contract not found.")
 
     grant_actor = capability_registry_service.get_access_contract_actor(request_id)
     is_admin = ADMIN_ROLE in identity.roles
@@ -3393,7 +3451,7 @@ def revoke_access_contract(
             detail="Failed to persist access contract revocation to storage backend.",
         ) from exc
     if not success:
-        raise HTTPException(status_code=404, detail=f"Access contract '{request_id}' not found.")
+        raise HTTPException(status_code=404, detail="Access contract not found.")
     return {"status": "revoked", "request_id": request_id}
 
 
@@ -5273,7 +5331,12 @@ def list_live_feed_datasets(
     ]
     for dataset_entry in datasets:
         dataset_entry.update(classify_live_dataset(dataset_entry))
-    return {"count": len(datasets), "datasets": datasets, "note": "Includes live feeds, imagery services, and explicitly labeled static source snapshots. Static datasets are not live feeds."}
+    return {
+        "count": len(datasets),
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "datasets": datasets,
+        "note": "Includes live feeds, imagery services, and explicitly labeled static source snapshots. Static datasets are not live feeds.",
+    }
 
 
 @app.get("/live-datasets/registry", include_in_schema=False)

@@ -627,9 +627,12 @@ def test_d2_revoked_persisted_grant_rejected_despite_local_cache(tmp_path):
     grant = worker_1.request_access(actor="worker-actor", roles=["ecosystem-reader"], request_data=acc_req)
     token = grant.access_token
 
-    # Worker 1 populates its in-memory cache
+    # Worker 1 populates its in-memory cache (keyed by SHA-256 hash, never raw token)
+    from services.capability_registry_service import _hash_grant_token
+    token_hash = _hash_grant_token(token)
     assert worker_1.get_access_contract(token) is not None
-    assert token in worker_1._access_contracts
+    assert token_hash in worker_1._access_contracts
+    assert token not in worker_1._access_contracts
 
     # Worker 2 revokes the grant in shared storage
     worker_2 = CapabilityRegistryService(
@@ -642,6 +645,7 @@ def test_d2_revoked_persisted_grant_rejected_despite_local_cache(tmp_path):
     # Worker 1 now retrieves: authoritative store resolution MUST reject it despite Worker 1's local cache
     assert worker_1.get_access_contract(token) is None
     # Stale local cache entry must be evicted
+    assert token_hash not in worker_1._access_contracts
     assert token not in worker_1._access_contracts
 
     ret_req = CapabilityRetrieveRequest(
@@ -684,14 +688,20 @@ def test_d2_missing_persisted_record_invalidates_cache_and_denies(tmp_path):
     grant = service.request_access(actor="worker-actor", roles=["ecosystem-reader"], request_data=acc_req)
     token = grant.access_token
 
-    # Verify cache is populated
-    assert token in service._access_contracts
+    # Verify cache is populated under SHA-256 hash and raw token is absent from cache/store
+    from services.capability_registry_service import _grant_token_storage_key, _hash_grant_token
+    token_hash = _hash_grant_token(token)
+    token_key = _grant_token_storage_key(token_hash)
+    assert token_hash in service._access_contracts
+    assert token not in service._access_contracts
+    assert shared_grant_store.load(token) is None
 
-    # Delete record from persistent store
-    shared_grant_store.delete(token)
+    # Delete hashed record from persistent store
+    shared_grant_store.delete(token_key)
 
     # Retrieval must fail closed and evict local cache
     assert service.get_access_contract(token) is None
+    assert token_hash not in service._access_contracts
     assert token not in service._access_contracts
 
     ret_req = CapabilityRetrieveRequest(
@@ -734,8 +744,11 @@ def test_d2_store_read_failure_fails_closed_despite_cache(tmp_path, monkeypatch)
     grant = service.request_access(actor="worker-actor", roles=["ecosystem-reader"], request_data=acc_req)
     token = grant.access_token
 
-    # Cache is populated
-    assert token in service._access_contracts
+    # Cache is populated under SHA-256 hash (never raw token)
+    from services.capability_registry_service import _hash_grant_token
+    token_hash = _hash_grant_token(token)
+    assert token_hash in service._access_contracts
+    assert token not in service._access_contracts
 
     # Simulate I/O failure on persistent store read
     def failing_load(*args, **kwargs):
@@ -745,6 +758,7 @@ def test_d2_store_read_failure_fails_closed_despite_cache(tmp_path, monkeypatch)
 
     # Must fail closed: returns None, evicts cache
     assert service.get_access_contract(token) is None
+    assert token_hash not in service._access_contracts
     assert token not in service._access_contracts
 
     ret_req = CapabilityRetrieveRequest(

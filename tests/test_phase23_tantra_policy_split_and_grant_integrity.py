@@ -286,7 +286,9 @@ def test_contract_access_endpoint_and_duplicate_request_id_http_409_and_rs256_co
         },
     )
     assert r_dup_active.status_code == 409
-    assert main.capability_registry_service.get_access_contract(req_id).access_token == orig_token
+    assert main.capability_registry_service.get_access_contract(req_id) is not None
+    assert main.capability_registry_service.get_access_contract(orig_token) is not None
+    assert main.capability_registry_service.get_access_contract(req_id).access_token == "[REDACTED]"
 
     # Revoke grant -> duplicate still returns 409
     main.capability_registry_service.revoke_access_contract(req_id, actor="admin", reason="test")
@@ -362,13 +364,18 @@ def _run_eight_worker_concurrency(make_svc):
     assert len(results) == 1
     assert len(errors) == 7
     winner = results[0]
+    import hashlib
+    expected_hash = hashlib.sha256(winner.access_token.encode("utf-8")).hexdigest()
     persisted = svc_a.grant_store.load(req_id)
     assert persisted is not None
-    assert persisted["contract"]["access_token"] == winner.access_token
+    assert persisted["token_hash"] == expected_hash
+    assert persisted["contract"]["access_token"] == "[REDACTED]"
+    assert winner.access_token not in str(persisted)
 
     # Recreated service instance sees durable grant and rejects cross-caller duplicate
     svc_recreated = make_svc()
-    assert svc_recreated.get_access_contract(req_id).access_token == winner.access_token
+    assert svc_recreated.get_access_contract(req_id).request_id == req_id
+    assert svc_recreated.get_access_contract(winner.access_token).request_id == req_id
     other_actor = "caller-b" if persisted["actor"] == "caller-a" else "caller-a"
     with pytest.raises(DuplicateAccessRequestError):
         svc_recreated.request_access(
@@ -383,7 +390,8 @@ def _run_eight_worker_concurrency(make_svc):
         )
     after = svc_recreated.grant_store.load(req_id)
     assert after["actor"] == persisted["actor"]
-    assert after["contract"]["access_token"] == winner.access_token
+    assert after["token_hash"] == expected_hash
+    assert after["contract"]["access_token"] == "[REDACTED]"
 
 
 def test_atomic_concurrent_and_two_instance_filesystem_and_sqlite_grants(tmp_path):
@@ -604,7 +612,8 @@ def test_production_startup_refuses_missing_or_unavailable_grant_store_and_ready
             f"c_by_id = main.capability_registry_service.get_access_contract('{req_id}'); "
             f"c_by_tok = main.capability_registry_service.get_access_contract('{issued_token}'); "
             "assert c_by_id is not None and c_by_tok is not None; "
-            f"assert c_by_id.access_token == '{issued_token}'"
+            f"assert c_by_id.request_id == '{req_id}' and c_by_tok.request_id == '{req_id}'; "
+            "assert c_by_id.access_token == '[REDACTED]'"
         )
         res_verify = subprocess.run([sys.executable, "-c", verify_script], env=env_pg, capture_output=True, text=True, timeout=45)
         assert res_verify.returncode == 0, res_verify.stderr

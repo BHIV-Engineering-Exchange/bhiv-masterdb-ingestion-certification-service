@@ -5,6 +5,7 @@ Owns MASTERDB Capability registration, discovery, machine-readable contract reso
 and authorization/access evaluation for TANTRA runtime integration.
 """
 import hashlib
+import hmac
 import json
 import logging
 import math
@@ -15,7 +16,7 @@ import threading
 import uuid
 from datetime import datetime, timedelta, timezone
 from fastapi import HTTPException
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from pydantic.fields import FieldInfo
 
@@ -76,6 +77,36 @@ class CapabilityDataUnavailableError(RuntimeError):
     """Raised when real data for a capability is unavailable and synthetic fallback is disallowed."""
 
 
+def _is_production_env() -> bool:
+    """Return True when the active deployment environment is production."""
+    env = (
+        os.environ.get("ENVIRONMENT")
+        or os.environ.get("APP_ENV")
+        or os.environ.get("MASTERDB_ENV")
+        or ""
+    ).strip().lower()
+    return env in ("production", "prod")
+
+
+def _hash_grant_token(token: str) -> str:
+    """Return a deterministic SHA-256 digest for grant token storage and lookup."""
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def _grant_token_storage_key(token_hash: str) -> str:
+    """Derive a safe storage key strictly from a token hash (never the raw token)."""
+    return f"tok_{token_hash}"
+
+
+def _sanitize_grant_error(message: str, secrets: Tuple[Optional[str], ...] = ()) -> str:
+    """Strip raw grant tokens and grant-* substrings from log, audit, and error strings."""
+    cleaned = str(message)
+    for sec in secrets:
+        if sec and isinstance(sec, str) and sec in cleaned:
+            cleaned = cleaned.replace(sec, "[REDACTED_GRANT_TOKEN]")
+    return re.sub(r"grant-[A-Za-z0-9_-]+", "[REDACTED_GRANT_TOKEN]", cleaned)
+
+
 def _redact_grant_key(key: Optional[str]) -> str:
     """Never emit raw grant tokens into logs or error messages."""
     if not key or not isinstance(key, str):
@@ -83,7 +114,11 @@ def _redact_grant_key(key: Optional[str]) -> str:
     cleaned = key.strip()
     if cleaned.startswith("grant-"):
         return "[REDACTED_GRANT_TOKEN]"
-    return cleaned
+    if cleaned.startswith("tok_"):
+        return "[REDACTED_GRANT_HASH]"
+    if cleaned.startswith("req-"):
+        return cleaned
+    return "[REDACTED_GRANT_TOKEN]"
 
 
 class CapabilityRegistryService:
@@ -1062,8 +1097,17 @@ class CapabilityRegistryService:
             expires_at=expires_at,
         )
 
+        raw_token = access_contract.access_token
+        token_hash = _hash_grant_token(raw_token)
+        token_storage_key = _grant_token_storage_key(token_hash)
+
+        persisted_contract = access_contract.model_dump(mode="json")
+        persisted_contract["access_token"] = "[REDACTED]"
+        cached_contract = access_contract.model_copy(update={"access_token": "[REDACTED]"})
+
         grant_record = {
-            "contract": access_contract.model_dump(mode="json"),
+            "contract": persisted_contract,
+            "token_hash": token_hash,
             "actor": actor,
             "revoked": False,
             "created_at": datetime.now(timezone.utc).isoformat(),
@@ -1095,7 +1139,8 @@ class CapabilityRegistryService:
                 except DuplicateAccessRequestError:
                     raise
                 except Exception as exc:
-                    reason = f"Failed to persist access grant: {exc}"
+                    safe_exc = _sanitize_grant_error(str(exc), (raw_token, token_storage_key))
+                    reason = f"Failed to persist access grant: {safe_exc}"
                     self._emit_audit(
                         request_id=req_id,
                         actor=actor,
@@ -1105,7 +1150,7 @@ class CapabilityRegistryService:
                         result="DENIED",
                         reason=reason,
                     )
-                    raise GrantPersistenceError(reason) from exc
+                    raise GrantPersistenceError(reason) from None
                 if not created:
                     reason = f"Access request_id '{req_id}' already exists."
                     self._emit_audit(
@@ -1119,7 +1164,7 @@ class CapabilityRegistryService:
                     )
                     raise DuplicateAccessRequestError(reason)
                 try:
-                    self.grant_store.save(access_contract.access_token, grant_record)
+                    self.grant_store.save(token_storage_key, grant_record)
                 except Exception as exc:
                     try:
                         delete_fn = getattr(self.grant_store, "delete", None)
@@ -1127,7 +1172,8 @@ class CapabilityRegistryService:
                             delete_fn(access_contract.request_id)
                     except Exception:
                         logger.warning("Failed to roll back grant request_id '%s' after token save failure", req_id)
-                    reason = f"Failed to persist access token to grant store: {exc}"
+                    safe_exc = _sanitize_grant_error(str(exc), (raw_token, token_storage_key))
+                    reason = f"Failed to persist access token to grant store: {safe_exc}"
                     self._emit_audit(
                         request_id=req_id,
                         actor=actor,
@@ -1137,11 +1183,11 @@ class CapabilityRegistryService:
                         result="DENIED",
                         reason=reason,
                     )
-                    raise GrantPersistenceError(reason) from exc
+                    raise GrantPersistenceError(reason) from None
 
-            self._access_contracts[access_contract.request_id] = access_contract
-            self._access_contracts[access_contract.access_token] = access_contract
-            self._access_contract_actors[access_contract.access_token] = actor
+            self._access_contracts[access_contract.request_id] = cached_contract
+            self._access_contracts[token_hash] = cached_contract
+            self._access_contract_actors[token_hash] = actor
             self._access_contract_actors[access_contract.request_id] = actor
 
         self._emit_audit(
@@ -1154,16 +1200,28 @@ class CapabilityRegistryService:
             reason=access_contract.reason or "Access authorized based on authenticated application identity, role, and matching purpose.",
         )
 
+        # Return the newly minted raw token exactly once to the authorized caller.
         return access_contract
+
+    def _evict_grant_cache(
+        self,
+        *,
+        cache_key: Optional[str] = None,
+        token_hash: Optional[str] = None,
+        request_id: Optional[str] = None,
+    ) -> None:
+        for k in (cache_key, token_hash, request_id):
+            if k:
+                self._access_contracts.pop(k, None)
+                self._access_contract_actors.pop(k, None)
 
     def get_access_contract(self, request_id_or_token: str) -> Optional[AccessContract]:
         """
-        D2 Authoritative Grant Resolution:
-        When a persistent grant_store is configured, it is authoritative across worker processes.
-        The persistent store is checked BEFORE trusting in-memory cache.
-        If a grant is missing, revoked, malformed, or encounters storage errors, the local cache
-        is evicted and access fails closed (returns None).
-        When no persistent grant_store is configured, falls back to in-memory store (single-process mode).
+        D2 / Stage 5B Authoritative Hash-Based Grant Resolution:
+        - Raw grant tokens ('grant-*') are hashed with SHA-256 before cache or store lookup.
+          Raw tokens are never stored as keys or plaintext values in grant_store.
+        - When a persistent grant_store is configured, it is authoritative across workers.
+        - Missing, revoked, malformed, mismatched, or unreadable records evict cache and fail closed.
         """
         if not isinstance(request_id_or_token, str) or not request_id_or_token.strip():
             return None
@@ -1171,119 +1229,138 @@ class CapabilityRegistryService:
         if not re.match(r"^[A-Za-z0-9_-]{1,128}$", key_clean):
             return None
 
+        is_raw_token = key_clean.startswith("grant-")
+        lookup_hash: Optional[str] = _hash_grant_token(key_clean) if is_raw_token else None
+        storage_key = _grant_token_storage_key(lookup_hash) if lookup_hash is not None else key_clean
+        cache_key = lookup_hash if lookup_hash is not None else key_clean
+
         if self.grant_store is not None:
             try:
-                data = self.grant_store.load(request_id_or_token)
+                data = self.grant_store.load(storage_key)
             except Exception as exc:
-                logger.error("Authoritative grant store read error for '%s': %s", _redact_grant_key(request_id_or_token), exc)
-                # Storage error: fail closed immediately and evict local cache
-                self._access_contracts.pop(request_id_or_token, None)
-                self._access_contract_actors.pop(request_id_or_token, None)
+                safe_exc = _sanitize_grant_error(str(exc), (key_clean if is_raw_token else None, storage_key))
+                logger.error("Authoritative grant store read error for '%s': %s", _redact_grant_key(key_clean), safe_exc)
+                self._evict_grant_cache(cache_key=cache_key)
                 return None
 
             if not data or not isinstance(data, dict):
-                # Missing or empty record in persistent store: evict stale local cache
-                self._access_contracts.pop(request_id_or_token, None)
-                self._access_contract_actors.pop(request_id_or_token, None)
+                self._evict_grant_cache(cache_key=cache_key)
                 return None
+
+            stored_hash = data.get("token_hash")
+            contract_obj = data.get("contract")
 
             if data.get("revoked", False):
-                # Authoritatively revoked in persistent store: evict stale local cache
-                self._access_contracts.pop(request_id_or_token, None)
-                self._access_contract_actors.pop(request_id_or_token, None)
-                contract_obj = data.get("contract")
-                if isinstance(contract_obj, dict):
-                    token_val = contract_obj.get("access_token")
-                    req_id_val = contract_obj.get("request_id")
-                    if isinstance(token_val, str) and token_val:
-                        self._access_contracts.pop(token_val, None)
-                        self._access_contract_actors.pop(token_val, None)
-                    if isinstance(req_id_val, str) and req_id_val:
-                        self._access_contracts.pop(req_id_val, None)
-                        self._access_contract_actors.pop(req_id_val, None)
-                return None
-
-            raw_contract = data.get("contract")
-            if not raw_contract or not isinstance(raw_contract, dict):
-                # Malformed grant record: missing or non-dict contract
-                self._access_contracts.pop(request_id_or_token, None)
-                self._access_contract_actors.pop(request_id_or_token, None)
-                return None
-
-            # Verify persistent contract corresponds to requested token or request_id
-            token_val = raw_contract.get("access_token")
-            req_id_val = raw_contract.get("request_id")
-            if (
-                not isinstance(token_val, str)
-                or not isinstance(req_id_val, str)
-                or (token_val != request_id_or_token and req_id_val != request_id_or_token)
-            ):
-                logger.warning(
-                    "Mismatched contract in grant store for key '%s'",
-                    _redact_grant_key(request_id_or_token),
+                req_id_val = contract_obj.get("request_id") if isinstance(contract_obj, dict) else None
+                self._evict_grant_cache(
+                    cache_key=cache_key,
+                    token_hash=stored_hash if isinstance(stored_hash, str) else None,
+                    request_id=req_id_val if isinstance(req_id_val, str) else None,
                 )
-                self._access_contracts.pop(request_id_or_token, None)
-                self._access_contract_actors.pop(request_id_or_token, None)
                 return None
 
-            # Authoritative actor metadata from persistent record
+            if not contract_obj or not isinstance(contract_obj, dict):
+                self._evict_grant_cache(cache_key=cache_key)
+                return None
+
+            req_id_val = contract_obj.get("request_id")
+            if not isinstance(req_id_val, str) or not req_id_val:
+                self._evict_grant_cache(cache_key=cache_key)
+                return None
+
+            # Verify authoritative binding between lookup key and stored contract/hash
+            if is_raw_token:
+                if not isinstance(stored_hash, str) or not lookup_hash or not hmac.compare_digest(stored_hash, lookup_hash):
+                    logger.warning("Mismatched token hash in grant store for key '%s'", _redact_grant_key(key_clean))
+                    self._evict_grant_cache(cache_key=cache_key, request_id=req_id_val)
+                    return None
+            else:
+                if req_id_val != key_clean:
+                    logger.warning("Mismatched contract in grant store for key '%s'", _redact_grant_key(key_clean))
+                    self._evict_grant_cache(cache_key=cache_key)
+                    return None
+
             actor_val = data.get("actor")
             authoritative_actor = actor_val if isinstance(actor_val, str) else ""
 
-            # Persistent store confirms grant exists, matches, and is NOT revoked.
-            # If already cached locally, sync authoritative actor and return valid cached contract.
-            cached_contract = self._access_contracts.get(request_id_or_token)
+            # Always ensure cached/returned contract never carries a raw token value
+            sanitized_raw_contract = dict(contract_obj)
+            sanitized_raw_contract["access_token"] = "[REDACTED]"
+
+            cached_contract = self._access_contracts.get(cache_key)
             if cached_contract is not None:
-                self._access_contract_actors[cached_contract.access_token] = authoritative_actor
+                if isinstance(stored_hash, str) and stored_hash:
+                    self._access_contract_actors[stored_hash] = authoritative_actor
                 self._access_contract_actors[cached_contract.request_id] = authoritative_actor
                 return cached_contract
 
             try:
-                contract = AccessContract.model_validate(raw_contract)
+                contract = AccessContract.model_validate(sanitized_raw_contract)
             except Exception as exc:
-                logger.warning("Malformed AccessContract record in grant store for '%s': %s", _redact_grant_key(request_id_or_token), exc)
-                self._access_contracts.pop(request_id_or_token, None)
-                self._access_contract_actors.pop(request_id_or_token, None)
+                safe_exc = _sanitize_grant_error(str(exc), (key_clean if is_raw_token else None,))
+                logger.warning("Malformed AccessContract record in grant store for '%s': %s", _redact_grant_key(key_clean), safe_exc)
+                self._evict_grant_cache(cache_key=cache_key)
                 return None
 
-            # Valid, unrevoked authoritative grant: populate/refresh memory cache
             self._access_contracts[contract.request_id] = contract
-            self._access_contracts[contract.access_token] = contract
-            self._access_contract_actors[contract.access_token] = authoritative_actor
             self._access_contract_actors[contract.request_id] = authoritative_actor
+            if isinstance(stored_hash, str) and stored_hash:
+                self._access_contracts[stored_hash] = contract
+                self._access_contract_actors[stored_hash] = authoritative_actor
             return contract
 
-        # In-memory only mode (when grant_store is explicitly None, e.g. tests or transient instances)
-        return self._access_contracts.get(request_id_or_token)
+        # In-memory only mode (when grant_store is explicitly None)
+        return self._access_contracts.get(cache_key)
 
     def get_access_contract_actor(self, request_id_or_token: str) -> Optional[str]:
         contract = self.get_access_contract(request_id_or_token)
         if not contract:
             return None
-        return self._access_contract_actors.get(contract.access_token) or self._access_contract_actors.get(contract.request_id)
+        if isinstance(request_id_or_token, str) and request_id_or_token.strip().startswith("grant-"):
+            token_hash = _hash_grant_token(request_id_or_token.strip())
+            actor = self._access_contract_actors.get(token_hash)
+            if actor:
+                return actor
+        return self._access_contract_actors.get(contract.request_id)
 
     def revoke_access_contract(self, request_id_or_token: str, actor: str, reason: str = "") -> bool:
         contract = self.get_access_contract(request_id_or_token)
         if not contract:
             return False
 
+        raw_token_input = (
+            request_id_or_token.strip()
+            if isinstance(request_id_or_token, str) and request_id_or_token.strip().startswith("grant-")
+            else None
+        )
+        token_hash: Optional[str] = _hash_grant_token(raw_token_input) if raw_token_input else None
+
         if self.grant_store is not None:
             try:
-                data = self.grant_store.load(contract.access_token) or self.grant_store.load(contract.request_id) or {}
+                data = self.grant_store.load(contract.request_id)
+                if data is None and token_hash is not None:
+                    data = self.grant_store.load(_grant_token_storage_key(token_hash))
+                data = data or {}
+                if token_hash is None and isinstance(data.get("token_hash"), str):
+                    token_hash = data["token_hash"]
+                if isinstance(data.get("contract"), dict):
+                    data["contract"]["access_token"] = "[REDACTED]"
                 data["revoked"] = True
                 data["revoked_at"] = datetime.now(timezone.utc).isoformat()
                 data["revoked_by"] = actor
                 data["revocation_reason"] = reason
-                self.grant_store.save(contract.access_token, data)
                 self.grant_store.save(contract.request_id, data)
+                if token_hash:
+                    self.grant_store.save(_grant_token_storage_key(token_hash), data)
             except Exception as exc:
-                logger.error("Failed to persist revocation to grant store: %s", exc)
-                raise RuntimeError(f"Failed to persist grant revocation: {exc}") from exc
+                safe_exc = _sanitize_grant_error(
+                    str(exc),
+                    (raw_token_input, _grant_token_storage_key(token_hash) if token_hash else None),
+                )
+                logger.error("Failed to persist revocation to grant store: %s", safe_exc)
+                raise RuntimeError(f"Failed to persist grant revocation: {safe_exc}") from None
 
-        self._access_contracts.pop(contract.access_token, None)
-        self._access_contracts.pop(contract.request_id, None)
-        self._access_contract_actors.pop(contract.access_token, None)
-        self._access_contract_actors.pop(contract.request_id, None)
+        self._evict_grant_cache(token_hash=token_hash, request_id=contract.request_id)
 
         self._emit_audit(
             request_id=contract.request_id,
@@ -1312,21 +1389,25 @@ class CapabilityRegistryService:
         if not capability:
             raise CapabilityNotFoundError(f"Capability '{capability_id}' not found.")
 
-        # Resolve access grant
+        # Resolve access grant: retrieval strictly requires a valid access_token
+        # (request_id-only retrieval is disabled to prevent identifier-based bypass).
+        raw_token = (retrieve_req.access_token or "").strip() if retrieve_req.access_token else ""
+        has_explicit_credential = bool(raw_token)
         contract: Optional[AccessContract] = None
-        has_explicit_credential = bool(retrieve_req.access_token or retrieve_req.request_id)
-        req_id = retrieve_req.request_id or f"req-ret-{uuid.uuid4().hex[:10]}"
+        token_hash: Optional[str] = None
 
-        if retrieve_req.access_token:
-            contract = self.get_access_contract(retrieve_req.access_token)
-        elif retrieve_req.request_id:
-            contract = self.get_access_contract(retrieve_req.request_id)
+        if raw_token:
+            token_hash = _hash_grant_token(raw_token)
+            if raw_token.startswith("grant-"):
+                contract = self.get_access_contract(raw_token)
+            else:
+                contract = None
 
         if not contract:
             if not has_explicit_credential:
                 reason = (
-                    "Valid access grant required. Retrieval requires an existing authorized access grant "
-                    "(access_token or request_id)."
+                    "Valid access grant required. Retrieval requires an authorized access_token "
+                    "(request_id alone is not accepted)."
                 )
                 self._emit_audit(
                     request_id=retrieve_req.request_id or "unknown",
@@ -1341,12 +1422,10 @@ class CapabilityRegistryService:
                 )
                 raise CapabilityAccessDeniedError(reason)
             else:
-                # Explicit credential was supplied but was not found or was revoked
                 was_revoked = False
-                token_key = retrieve_req.access_token or retrieve_req.request_id or ""
-                if self.grant_store is not None and token_key:
+                if self.grant_store is not None and token_hash is not None:
                     try:
-                        data = self.grant_store.load(token_key)
+                        data = self.grant_store.load(_grant_token_storage_key(token_hash))
                         if data and data.get("revoked", False):
                             was_revoked = True
                     except Exception:
@@ -1355,7 +1434,7 @@ class CapabilityRegistryService:
                 reason = (
                     "Access grant has been revoked."
                     if was_revoked
-                    else "Valid access grant required. Provided token/request_id is invalid or unauthorized."
+                    else "Valid access grant required. Provided token is invalid or unauthorized."
                 )
                 self._emit_audit(
                     request_id=retrieve_req.request_id or "unknown",
@@ -1369,6 +1448,24 @@ class CapabilityRegistryService:
                     execution_id=retrieve_req.execution_id,
                 )
                 raise CapabilityAccessDeniedError(reason)
+
+        # If caller supplied both access_token and request_id, confirm they identify the same grant
+        if retrieve_req.request_id and retrieve_req.request_id.strip() != contract.request_id:
+            reason = (
+                "Provided request_id does not match the access grant bound to this access_token."
+            )
+            self._emit_audit(
+                request_id=contract.request_id,
+                actor=actor,
+                application_id=retrieve_req.application_id or contract.application_id,
+                capability_id=capability_id,
+                action="DATA_RETRIEVAL",
+                result="DENIED",
+                reason=reason,
+                trace_id=retrieve_req.trace_id,
+                execution_id=retrieve_req.execution_id,
+            )
+            raise CapabilityAccessDeniedError(reason)
 
         # Ensure grant authorizes the requested capability
         if contract.capability_id != capability_id:
@@ -1386,11 +1483,12 @@ class CapabilityRegistryService:
             )
             raise CapabilityAccessDeniedError(reason)
 
-        # Ensure grant authorizes the explicitly requested capability version
-        if requested_cap_version is not None and contract.capability_version != requested_cap_version:
+        # Always enforce grant capability_version against the actual capability version
+        # being retrieved (even when capability_version is omitted on retrieve).
+        if contract.capability_version != capability.capability_version:
             reason = (
                 f"Access contract '{contract.request_id}' was issued for capability version "
-                f"'{contract.capability_version}', not '{requested_cap_version}'."
+                f"'{contract.capability_version}', not '{capability.capability_version}'."
             )
             self._emit_audit(
                 request_id=contract.request_id,
@@ -1422,10 +1520,12 @@ class CapabilityRegistryService:
             raise CapabilityAccessDeniedError(reason)
 
         # Validate actor binding
-        grant_actor = self._access_contract_actors.get(contract.access_token)
+        grant_actor = (
+            self._access_contract_actors.get(token_hash) if token_hash else None
+        ) or self._access_contract_actors.get(contract.request_id)
         if not grant_actor and self.grant_store is not None:
             try:
-                g_data = self.grant_store.load(contract.access_token)
+                g_data = self.grant_store.load(contract.request_id)
                 if g_data:
                     grant_actor = g_data.get("actor")
             except Exception:
@@ -1469,10 +1569,7 @@ class CapabilityRegistryService:
             except (ValueError, TypeError) as exc:
                 logger.warning("Could not parse expires_at timestamp: %s", exc)
 
-        # Execute data retrieval via DatasetRetrievalService & SQL store / VANA live / canonical generator
-        provenance = self.retrieval_service.get_dataset_provenance(capability.dataset_id)
-
-        # Check retrieval readiness using canonical deterministic package/version selection
+        # Resolve requested dataset version and package deterministically BEFORE provenance lookup
         packages = self.package_registry.list_all()
         requested_dataset_version = (
             retrieve_req.dataset_version.strip()
@@ -1506,8 +1603,18 @@ class CapabilityRegistryService:
                 )
                 raise CapabilityNotFoundError(reason) from exc
             package = None
+
+        # Fetch provenance bound to the exact selected/requested dataset version
+        provenance = self.retrieval_service.get_dataset_provenance(
+            capability.dataset_id,
+            dataset_version=requested_dataset_version,
+        )
+
+        is_prod = _is_production_env()
         if package:
-            is_demo_fixture = "[DEMO]" in capability.capability_name or "Demo" in capability.description
+            is_demo_fixture = (not is_prod) and (
+                "[DEMO]" in capability.capability_name or "Demo" in capability.description
+            )
             is_registry_seeded_stub = (
                 package.status == PackageStatus.REGISTERED
                 and bool(package.history and package.history[0].actor == "capability_registry")
@@ -1570,15 +1677,64 @@ class CapabilityRegistryService:
 
         if payload_data is None and self.sql_store is not None:
             try:
-                records = self.sql_store.list_target_records(target_database="relational_db", dataset_id=capability.dataset_id, limit=100)
-                if not records:
-                    for db_name in ("analytics_db", "document_db", "metadata_db"):
-                        records = self.sql_store.list_target_records(target_database=db_name, dataset_id=capability.dataset_id, limit=100)
-                        if records:
-                            break
-                if records:
+                target_version = requested_dataset_version or (package.dataset_version if package else None)
+                version_mismatch_detected = False
+                for db_name in ("relational_db", "analytics_db", "document_db", "metadata_db"):
+                    records = self.sql_store.list_target_records(
+                        target_database=db_name,
+                        dataset_id=capability.dataset_id,
+                        limit=100,
+                    )
+                    if not records:
+                        continue
+                    summary_fn = getattr(self.sql_store, "get_target_dataset", None)
+                    summary = summary_fn(target_database=db_name, dataset_id=capability.dataset_id) if callable(summary_fn) else None
+                    stored_meta = summary.get("metadata") if isinstance(summary, dict) and isinstance(summary.get("metadata"), dict) else {}
+                    stored_version = stored_meta.get("dataset_version")
+                    if stored_version is not None:
+                        if target_version is not None and str(stored_version).strip() != str(target_version).strip():
+                            logger.warning(
+                                "Skipping SQL target records for dataset '%s' in '%s': stored version '%s' != target version '%s'",
+                                capability.dataset_id,
+                                db_name,
+                                stored_version,
+                                target_version,
+                            )
+                            version_mismatch_detected = True
+                            continue
+                    elif requested_dataset_version is not None:
+                        logger.warning(
+                            "Skipping unversioned SQL target records for dataset '%s' in '%s' because explicit dataset_version '%s' was requested.",
+                            capability.dataset_id,
+                            db_name,
+                            requested_dataset_version,
+                        )
+                        version_mismatch_detected = True
+                        continue
                     payload_data = {"records": records, "record_count": len(records), "dataset_id": capability.dataset_id}
+                    if stored_version is not None:
+                        payload_data["dataset_version"] = str(stored_version).strip()
                     data_mode = "SQL_STORE"
+                    break
+                if payload_data is None and version_mismatch_detected and not simulation_allowed:
+                    reason = (
+                        f"SQL target records for dataset '{capability.dataset_id}' do not match requested version "
+                        f"'{target_version}'."
+                    )
+                    self._emit_audit(
+                        request_id=contract.request_id,
+                        actor=actor,
+                        application_id=contract.application_id,
+                        capability_id=capability_id,
+                        action="DATA_RETRIEVAL",
+                        result="UNAVAILABLE",
+                        reason=reason,
+                        trace_id=retrieve_req.trace_id,
+                        execution_id=retrieve_req.execution_id,
+                    )
+                    raise CapabilityDataUnavailableError(reason)
+            except CapabilityDataUnavailableError:
+                raise
             except Exception as exc:
                 logger.warning("Could not query sql_store for target records: %s", exc)
 
@@ -1625,7 +1781,7 @@ class CapabilityRegistryService:
                 )
                 raise VanaUnavailableError(reason) from exc
 
-        if payload_data is None and capability.domain.lower() == "marketing":
+        if payload_data is None and capability.domain.lower() == "marketing" and simulation_allowed:
             sample_payload = self._load_cmo_sample_payload(retrieve_req.query_params or {})
             if sample_payload is not None:
                 payload_data = sample_payload
@@ -1793,7 +1949,9 @@ class CapabilityRegistryService:
 
     @staticmethod
     def _is_simulation_allowed(capability: Capability) -> bool:
-        """Allow synthetic/fixture payloads only when explicitly enabled or for [DEMO] fixtures."""
+        """Allow synthetic/fixture payloads only outside production when explicitly enabled or for [DEMO] fixtures."""
+        if _is_production_env():
+            return False
         env_flag = os.getenv("MASTERDB_ALLOW_SYNTHETIC_RETRIEVAL", "").strip().lower()
         if env_flag in ("1", "true", "yes"):
             return True

@@ -248,7 +248,7 @@ def test_cross_service_rejects_expired_grant(test_client, sarathi_keys):
 
     # 2. Manually mutate grant in memory and store to simulate past expiration
     past_time = (datetime.now(timezone.utc) - timedelta(hours=2)).isoformat()
-    contract = main.capability_registry_service._access_contracts.get(grant_token)
+    contract = main.capability_registry_service._access_contracts.get(req_id)
     assert contract is not None
     contract.expires_at = past_time
 

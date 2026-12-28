@@ -30,7 +30,7 @@ def test_push_reports_not_configured_when_env_var_unset(client, monkeypatch):
 def test_push_succeeds_when_configured_and_reachable(client, monkeypatch):
     monkeypatch.setenv("PRAVAH_BHIV_INSIGHT_FLOW_BRIDGE", "https://example-insightbridge.test")
 
-    def fake_post(url, json, timeout):
+    def fake_post(url, json, timeout, **kwargs):
         return httpx.Response(200, json={"accepted": True}, request=httpx.Request("POST", url))
 
     monkeypatch.setattr("services.insightbridge_client.httpx.post", fake_post)
@@ -47,7 +47,7 @@ def test_push_succeeds_when_configured_and_reachable(client, monkeypatch):
 def test_push_reports_failure_when_configured_but_unreachable(client, monkeypatch):
     monkeypatch.setenv("PRAVAH_BHIV_INSIGHT_FLOW_BRIDGE", "https://example-insightbridge.test")
 
-    def fake_post(url, json, timeout):
+    def fake_post(url, json, timeout, **kwargs):
         raise httpx.ConnectError("connection refused", request=httpx.Request("POST", url))
 
     monkeypatch.setattr("services.insightbridge_client.httpx.post", fake_post)

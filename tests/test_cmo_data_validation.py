@@ -349,6 +349,8 @@ def test_capability_registry_cmo_contract_and_governance():
 
 def test_cmo_capability_http_retrieval_endpoint_regression(monkeypatch):
     """Regression test: verify HTTP endpoints for access grant and data retrieval of CMO capability."""
+    # Non-production regression test relies on file-backed CMO sample fixture; opt in explicitly.
+    monkeypatch.setenv("MASTERDB_ALLOW_SYNTHETIC_RETRIEVAL", "true")
     monkeypatch.setenv("AUTH_ENTITLED_APPS_CMO_AGENT", "CMO_AGENT,cmo-agent")
     from tests.identity_fixtures import TEST_RSA_PUBLIC_KEY_PEM, issue_fixed_test_token
     main.auth_service.public_key_pem = TEST_RSA_PUBLIC_KEY_PEM
