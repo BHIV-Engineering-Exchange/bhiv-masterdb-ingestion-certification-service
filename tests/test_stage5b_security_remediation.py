@@ -344,6 +344,14 @@ def test_grant_persistence_and_revocation_errors_sanitize_tokens(tmp_path, monke
 
 
 def test_access_path_rejects_raw_token_without_echoing(caplog):
+    """
+    Verify /access/{request_id} rejects raw grant-* tokens without echoing them in
+    API responses or application logs (`masterdb`, `masterdb.security`, `masterdb.audit`).
+
+    Note: Client-side HTTPX (`TestClient`), Uvicorn, and reverse-proxy access logs may
+    record raw request URLs. Never place bearer/grant tokens in URL paths; always use
+    the approved Authorization header or request-body contract.
+    """
     client = TestClient(main.app)
     token = get_test_token(actor="DATA_CONSUMER", roles=["ecosystem-reader"])
     headers = {"Authorization": f"Bearer {token}"}
@@ -360,7 +368,7 @@ def test_access_path_rejects_raw_token_without_echoing(caplog):
     raw_grant_token = grant_res.json()["access_token"]
 
     caplog.clear()
-    with caplog.at_level("INFO"):
+    with caplog.at_level("INFO", logger="masterdb"):
         get_res = client.get(f"/access/{raw_grant_token}", headers=headers)
         assert get_res.status_code == 400
         assert raw_grant_token not in get_res.text
@@ -371,7 +379,16 @@ def test_access_path_rejects_raw_token_without_echoing(caplog):
         assert raw_grant_token not in del_res.text
         assert del_res.json()["error"]["path"] == "/access/[REDACTED_GRANT_TOKEN]"
 
-    assert raw_grant_token not in caplog.text
+    app_records = [
+        rec for rec in caplog.records
+        if rec.name == "masterdb" or rec.name.startswith("masterdb.")
+    ]
+    assert app_records, "Expected application security and HTTP exception log records."
+    app_messages = [rec.getMessage() for rec in app_records]
+    assert any("SECURITY_DECISION" in msg and "/access/[REDACTED_GRANT_TOKEN]" in msg for msg in app_messages)
+    assert any("HTTPException" in msg and "/access/[REDACTED_GRANT_TOKEN]" in msg for msg in app_messages)
+    for msg in app_messages:
+        assert raw_grant_token not in msg
 
 
 def test_request_id_only_and_mismatched_pair_denied(tmp_path):
