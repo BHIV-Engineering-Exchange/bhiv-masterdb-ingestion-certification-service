@@ -38,6 +38,8 @@ from typing import Any, Dict, Optional
 
 import httpx
 
+from utils.trace import normalize_trace_id
+
 logger = logging.getLogger("masterdb")
 
 
@@ -61,10 +63,16 @@ class InsightBridgeClient:
     def is_configured(self) -> bool:
         return bool(self.base_url)
 
-    def health_check(self) -> Dict[str, Any]:
-        return self._get("/health")
+    def health_check(self, trace_id: Optional[str] = None) -> Dict[str, Any]:
+        return self._get("/health", trace_id=trace_id)
 
-    def ingest(self, source: str, metric_type: str, data: Dict[str, Any]) -> Dict[str, Any]:
+    def ingest(
+        self,
+        source: str,
+        metric_type: str,
+        data: Dict[str, Any],
+        trace_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
         """Payload shape is an assumption — see module docstring. `source`
         is meant to identify MASTERDB as the sender so InsightBridge can
         attribute the data; `metric_type` and `data` are a guess at a
@@ -75,19 +83,22 @@ class InsightBridgeClient:
             "data": data,
             "timestamp": datetime.now(timezone.utc).isoformat(),
         }
-        return self._post("/ingest", payload)
+        return self._post("/ingest", payload, trace_id=trace_id)
 
     # -- internal -------------------------------------------------------------
 
-    def _get(self, path: str) -> Dict[str, Any]:
+    def _get(self, path: str, trace_id: Optional[str] = None) -> Dict[str, Any]:
         if not self.is_configured():
             raise InsightBridgeUnavailableError(
                 "InsightBridge client is not configured (PRAVAH_BHIV_INSIGHT_FLOW_BRIDGE "
                 "missing). Set that environment variable to enable live InsightBridge calls."
             )
         url = f"{self.base_url}{path}"
+        kwargs: Dict[str, Any] = {"timeout": self.timeout_seconds}
+        if trace_id:
+            kwargs["headers"] = {"X-Trace-Id": normalize_trace_id(trace_id)}
         try:
-            response = self._circuit_breaker.call(httpx.get, url, timeout=self.timeout_seconds)
+            response = self._circuit_breaker.call(httpx.get, url, **kwargs)
             response.raise_for_status()
             logger.info("InsightBridge request ok path=%s status=%s", path, response.status_code)
             return response.json()
@@ -98,15 +109,18 @@ class InsightBridgeClient:
                 raise
             raise InsightBridgeUnavailableError(f"InsightBridge request failed for {path}: {exc}") from exc
 
-    def _post(self, path: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+    def _post(self, path: str, payload: Dict[str, Any], trace_id: Optional[str] = None) -> Dict[str, Any]:
         if not self.is_configured():
             raise InsightBridgeUnavailableError(
                 "InsightBridge client is not configured (PRAVAH_BHIV_INSIGHT_FLOW_BRIDGE "
                 "missing). Set that environment variable to enable live InsightBridge calls."
             )
         url = f"{self.base_url}{path}"
+        kwargs: Dict[str, Any] = {"json": payload, "timeout": self.timeout_seconds}
+        if trace_id:
+            kwargs["headers"] = {"X-Trace-Id": normalize_trace_id(trace_id)}
         try:
-            response = self._circuit_breaker.call(httpx.post, url, json=payload, timeout=self.timeout_seconds)
+            response = self._circuit_breaker.call(httpx.post, url, **kwargs)
             response.raise_for_status()
             logger.info("InsightBridge request ok path=%s status=%s", path, response.status_code)
             return response.json()

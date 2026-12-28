@@ -408,11 +408,18 @@ def _is_governance_v1_path(path: str) -> bool:
 
 @app.middleware("http")
 async def request_id_middleware(request: Request, call_next):
-    request_id = uuid4().hex
+    from utils.trace import normalize_trace_id
+
+    inbound_trace = (
+        request.headers.get("X-Trace-Id")
+        or request.headers.get("X-Correlation-Id")
+        or request.headers.get("X-Request-Id")
+    )
+    request_id = normalize_trace_id(inbound_trace) if inbound_trace else uuid4().hex
     request.state.request_id = request_id
     response = await call_next(request)
     response.headers["X-Request-ID"] = request_id
-    if _is_governance_v1_path(request.url.path) and "X-Trace-ID" not in response.headers:
+    if "X-Trace-ID" not in response.headers:
         response.headers["X-Trace-ID"] = request_id
     return response
 
@@ -2075,32 +2082,53 @@ def reference_dataset(request: ReferenceRequest, identity: AuthIdentity = Depend
 
 
 @app.post("/evidence/{evidence_id}")
-def store_evidence(evidence_id: str, request: dict, identity: AuthIdentity = Depends(get_identity)) -> dict:
+def store_evidence(
+    evidence_id: str,
+    request_body: dict,
+    request: Request,
+    identity: AuthIdentity = Depends(get_identity),
+) -> dict:
     """Persist an evidence record to the configured bucket (Phase 8).
 
     The evidence_id is placed in the path per spec §4.1. The request body
     is forwarded as the evidence payload.
     """
+    trace_id = getattr(request.state, "request_id", None)
     try:
-        return bucket_client.store_evidence(evidence_id=evidence_id, payload=request)
+        return bucket_client.store_evidence(
+            evidence_id=evidence_id,
+            payload=request_body,
+            trace_id=trace_id,
+        )
     except BucketUnavailableError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 
 @app.get("/evidence/{evidence_id}")
-def retrieve_evidence(evidence_id: str) -> dict:
+def retrieve_evidence(evidence_id: str, request: Request) -> dict:
     """Retrieve a stored evidence artifact from the configured bucket (Phase 8)."""
+    trace_id = getattr(request.state, "request_id", None)
     try:
-        return bucket_client.get_evidence(evidence_id)
+        return bucket_client.get_evidence(evidence_id, trace_id=trace_id)
     except BucketUnavailableError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 
 @app.post("/provenance/{dataset_id}")
-def store_provenance(dataset_id: str, request: dict, identity: AuthIdentity = Depends(get_identity)) -> dict:
+def store_provenance(
+    dataset_id: str,
+    request_body: dict,
+    request: Request,
+    identity: AuthIdentity = Depends(get_identity),
+) -> dict:
     """Persist a provenance record for a dataset to the configured bucket (Phase 8)."""
+    trace_id = getattr(request.state, "request_id", None)
     try:
-        return bucket_client.store_provenance(dataset_id=dataset_id, provenance=request)
+        return bucket_client.store_provenance(
+            dataset_id=dataset_id,
+            provenance=request_body,
+            trace_id=trace_id,
+        )
     except BucketUnavailableError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 
@@ -3076,13 +3104,18 @@ def metrics() -> Any:
 
 
 @app.post("/observability/push-to-insightbridge")
-def push_to_insightbridge(identity: AuthIdentity = Depends(get_identity)) -> dict:
+def push_to_insightbridge(
+    request: Request,
+    identity: AuthIdentity = Depends(get_identity),
+) -> dict:
     from services.insightbridge_client import InsightBridgeClient, InsightBridgeUnavailableError
 
+    trace_id = getattr(request.state, "request_id", None)
     client = InsightBridgeClient()
     if not client.is_configured():
         return {
             "pushed": False,
+            "trace_id": trace_id,
             "reason": "PRAVAH_BHIV_INSIGHT_FLOW_BRIDGE is not set in this environment.",
         }
     try:
@@ -3090,12 +3123,13 @@ def push_to_insightbridge(identity: AuthIdentity = Depends(get_identity)) -> dic
             source="masterdb",
             metric_type="registry_summary",
             data=bcaes_registry_service.registry_summary(),
+            trace_id=trace_id,
         )
-        audit_logger.info("insightbridge.push actor=%s status=ok", identity.actor)
-        return {"pushed": True, "insightbridge_response": result}
+        audit_logger.info("insightbridge.push actor=%s status=ok trace_id=%s", identity.actor, trace_id)
+        return {"pushed": True, "trace_id": trace_id, "insightbridge_response": result}
     except InsightBridgeUnavailableError as exc:
-        audit_logger.info("insightbridge.push actor=%s status=failed error=%s", identity.actor, exc)
-        return {"pushed": False, "reason": str(exc)}
+        audit_logger.info("insightbridge.push actor=%s status=failed trace_id=%s error=%s", identity.actor, trace_id, exc)
+        return {"pushed": False, "trace_id": trace_id, "reason": str(exc)}
 
 
 # ---------------------------------------------------------------------------
@@ -5297,7 +5331,12 @@ def list_live_feed_datasets(
     ]
     for dataset_entry in datasets:
         dataset_entry.update(classify_live_dataset(dataset_entry))
-    return {"count": len(datasets), "datasets": datasets, "note": "Includes live feeds, imagery services, and explicitly labeled static source snapshots. Static datasets are not live feeds."}
+    return {
+        "count": len(datasets),
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "datasets": datasets,
+        "note": "Includes live feeds, imagery services, and explicitly labeled static source snapshots. Static datasets are not live feeds.",
+    }
 
 
 @app.get("/live-datasets/registry", include_in_schema=False)
