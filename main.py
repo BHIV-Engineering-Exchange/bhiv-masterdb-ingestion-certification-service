@@ -3340,9 +3340,14 @@ def get_access_contract_audit(
     identity: AuthIdentity = Depends(get_identity),
 ) -> AccessContract:
     """Audit & evidence lookup for capability access contract decisions."""
+    if request_id.strip().startswith("grant-"):
+        raise HTTPException(
+            status_code=400,
+            detail="Path parameter must be request_id, not a raw access_token.",
+        )
     contract = capability_registry_service.get_access_contract(request_id)
     if contract is None:
-        raise HTTPException(status_code=404, detail=f"Access contract with request_id '{request_id}' not found.")
+        raise HTTPException(status_code=404, detail="Access contract not found.")
 
     # Restrict audit access: Only bhiv-admin or the grant owner may audit this contract
     grant_actor = capability_registry_service.get_access_contract_actor(request_id)
@@ -3367,9 +3372,14 @@ def revoke_access_contract(
     identity: AuthIdentity = Depends(get_identity),
 ) -> dict:
     """Revoke an active access contract immediately."""
+    if request_id.strip().startswith("grant-"):
+        raise HTTPException(
+            status_code=400,
+            detail="Path parameter must be request_id, not a raw access_token.",
+        )
     contract = capability_registry_service.get_access_contract(request_id)
     if contract is None:
-        raise HTTPException(status_code=404, detail=f"Access contract '{request_id}' not found.")
+        raise HTTPException(status_code=404, detail="Access contract not found.")
 
     grant_actor = capability_registry_service.get_access_contract_actor(request_id)
     is_admin = ADMIN_ROLE in identity.roles
@@ -3393,7 +3403,7 @@ def revoke_access_contract(
             detail="Failed to persist access contract revocation to storage backend.",
         ) from exc
     if not success:
-        raise HTTPException(status_code=404, detail=f"Access contract '{request_id}' not found.")
+        raise HTTPException(status_code=404, detail="Access contract not found.")
     return {"status": "revoked", "request_id": request_id}
 
 
