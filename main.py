@@ -1,6 +1,7 @@
 import json
 import logging
 import os
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -472,19 +473,26 @@ logger.info(startup_config.summarize_for_startup_log(_startup_config_report))
 # ---------------------------------------------------------------------------
 
 
+def _sanitize_request_path(path: str) -> str:
+    """Redact raw grant tokens from URL paths before returning or logging errors."""
+    return re.sub(r"grant-[A-Za-z0-9_-]+", "[REDACTED_GRANT_TOKEN]", str(path))
+
+
 def _error_body(request: Request, error_type: str, message: str) -> Dict[str, Any]:
-    return {"error": {"type": error_type, "message": message, "path": request.url.path}}
+    return {"error": {"type": error_type, "message": message, "path": _sanitize_request_path(request.url.path)}}
 
 
 @app.exception_handler(HTTPException)
 async def http_exception_handler(request: Request, exc: HTTPException) -> JSONResponse:
     req_id = getattr(request.state, "request_id", "unavailable")
+    safe_path = _sanitize_request_path(request.url.path)
+    safe_detail = _sanitize_request_path(exc.detail) if isinstance(exc.detail, str) else exc.detail
     logger.warning(
         "HTTPException request_id=%s %s at %s: %s",
         req_id,
         exc.status_code,
-        request.url.path,
-        exc.detail,
+        safe_path,
+        safe_detail,
     )
     if _is_governance_v1_path(request.url.path):
         return JSONResponse(
@@ -493,15 +501,15 @@ async def http_exception_handler(request: Request, exc: HTTPException) -> JSONRe
                 "status": "error",
                 "error_type": "HTTPException",
                 "status_code": exc.status_code,
-                "detail": exc.detail,
+                "detail": safe_detail,
                 "trace_id": req_id,
-                "path": request.url.path,
+                "path": safe_path,
             },
             headers={"X-Request-ID": req_id, "X-Trace-ID": req_id},
         )
     return JSONResponse(
         status_code=exc.status_code,
-        content=_error_body(request, "http_error", exc.detail),
+        content=_error_body(request, "http_error", safe_detail),
         headers={"X-Request-ID": req_id},
     )
 
@@ -511,7 +519,8 @@ from fastapi.exceptions import RequestValidationError
 
 @app.exception_handler(RequestValidationError)
 async def validation_exception_handler(request: Request, exc: RequestValidationError) -> JSONResponse:
-    logger.warning("Validation error at %s: %s", request.url.path, exc.errors())
+    safe_path = _sanitize_request_path(request.url.path)
+    logger.warning("Validation error at %s: %s", safe_path, _sanitize_request_path(str(exc.errors())))
     errors = exc.errors()
     if _is_governance_v1_path(request.url.path):
         req_id = getattr(request.state, "request_id", "unavailable")
@@ -531,30 +540,32 @@ async def validation_exception_handler(request: Request, exc: RequestValidationE
                 "status_code": 422,
                 "detail": "Inbound request schema violated MasterDB contract specifications.",
                 "validation_errors": formatted_errors,
-                "path": request.url.path,
+                "path": safe_path,
             },
             headers={"X-Request-ID": req_id, "X-Trace-ID": req_id},
         )
     msg = "; ".join(f"{'.'.join(str(loc) for loc in err.get('loc', []))}: {err.get('msg')}" for err in errors)
     return JSONResponse(
         status_code=422,
-        content=_error_body(request, "validation_error", msg or "Request validation failed."),
+        content=_error_body(request, "validation_error", _sanitize_request_path(msg or "Request validation failed.")),
     )
 
 
 @app.exception_handler(GovernanceSecurityError)
 async def governance_security_error_handler(request: Request, exc: GovernanceSecurityError) -> JSONResponse:
     req_id = getattr(request.state, "request_id", "unavailable")
-    logger.warning("GovernanceSecurityError [%s] at %s: %s", exc.status_code, request.url.path, exc.message)
+    safe_path = _sanitize_request_path(request.url.path)
+    safe_message = _sanitize_request_path(exc.message)
+    logger.warning("GovernanceSecurityError [%s] at %s: %s", exc.status_code, safe_path, safe_message)
     return JSONResponse(
         status_code=exc.status_code,
         content={
             "status": "error",
             "error_type": type(exc).__name__,
             "status_code": exc.status_code,
-            "detail": exc.message,
+            "detail": safe_message,
             "trace_id": req_id,
-            "path": request.url.path,
+            "path": safe_path,
         },
         headers={"X-Request-ID": req_id, "X-Trace-ID": req_id},
     )
@@ -562,16 +573,19 @@ async def governance_security_error_handler(request: Request, exc: GovernanceSec
 
 @app.exception_handler(PermissionError)
 async def permission_error_handler(request: Request, exc: PermissionError) -> JSONResponse:
-    logger.warning("PermissionError at %s: %s", request.url.path, exc)
+    safe_path = _sanitize_request_path(request.url.path)
+    safe_message = _sanitize_request_path(str(exc) or "DENY:FORBIDDEN")
+    logger.warning("PermissionError at %s: %s", safe_path, safe_message)
     return JSONResponse(
         status_code=403,
-        content=_error_body(request, "auth_error", str(exc) or "DENY:FORBIDDEN"),
+        content=_error_body(request, "auth_error", safe_message),
     )
 
 
 @app.exception_handler(Exception)
 async def unhandled_exception_handler(request: Request, exc: Exception) -> JSONResponse:
-    logger.error("Unhandled exception at %s: %s", request.url.path, exc, exc_info=True)
+    safe_path = _sanitize_request_path(request.url.path)
+    logger.error("Unhandled exception at %s: %s", safe_path, _sanitize_request_path(str(exc)), exc_info=True)
     if _is_governance_v1_path(request.url.path):
         req_id = getattr(request.state, "request_id", "unavailable")
         return JSONResponse(
@@ -582,7 +596,7 @@ async def unhandled_exception_handler(request: Request, exc: Exception) -> JSONR
                 "status_code": 500,
                 "detail": "An internal boundary error occurred.",
                 "trace_id": req_id,
-                "path": request.url.path,
+                "path": safe_path,
             },
             headers={"X-Request-ID": req_id, "X-Trace-ID": req_id},
         )

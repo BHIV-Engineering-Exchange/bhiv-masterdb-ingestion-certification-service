@@ -1,6 +1,7 @@
 """FastAPI dependency wiring for auth. Kept separate from auth/service.py so the service class has no FastAPI import and stays unit-testable on its own."""
 import logging
 import os
+import re
 from typing import Dict, Optional, Tuple
 
 from fastapi import Depends, HTTPException, Request
@@ -43,6 +44,11 @@ _SARATHI_ROUTE_BINDINGS: Tuple[Tuple[str, str, Tuple[str, ...]], ...] = (
 )
 
 
+def _sanitize_request_path(path: str) -> str:
+    """Redact raw grant tokens from URL paths before emitting security decision logs."""
+    return re.sub(r"grant-[A-Za-z0-9_-]+", "[REDACTED_GRANT_TOKEN]", str(path))
+
+
 def _match_sarathi_route_policies(method: str, path: str) -> Optional[Tuple[str, ...]]:
     m = (method or "GET").upper()
     p = path or "/"
@@ -65,6 +71,7 @@ def _enforce_sarathi_service_policy(request: Optional[Request], identity: AuthId
         return
     method = getattr(request, "method", "GET")
     path = getattr(getattr(request, "url", None), "path", "")
+    safe_path = _sanitize_request_path(path)
     policy = identity.policy_reference or ""
     allowed_policies = _match_sarathi_route_policies(method, path)
     if not allowed_policies:
@@ -72,7 +79,7 @@ def _enforce_sarathi_service_policy(request: Optional[Request], identity: AuthId
             logger=logger,
             outcome="DENY",
             reason_code="DENY:ROUTE_NOT_PERMITTED_FOR_SERVICE",
-            policy_reference=policy or path,
+            policy_reference=policy or safe_path,
             actor_reference=identity.actor,
             correlation_id=identity.trace_id,
             trace_id=identity.trace_id,
@@ -85,7 +92,7 @@ def _enforce_sarathi_service_policy(request: Optional[Request], identity: AuthId
             logger=logger,
             outcome="DENY",
             reason_code="DENY:POLICY_MISMATCH",
-            policy_reference=policy or path,
+            policy_reference=policy or safe_path,
             actor_reference=identity.actor,
             correlation_id=identity.trace_id,
             trace_id=identity.trace_id,
@@ -185,7 +192,7 @@ def build_identity_dependency(auth_service: AuthService):
                 or request.headers.get("X-Trace-Id")
             )
             try:
-                path = request.url.path
+                path = _sanitize_request_path(request.url.path)
             except Exception:
                 path = "auth.get_identity"
 
@@ -306,7 +313,7 @@ def require_scope(required_scope: str):
                 or request.headers.get("X-Trace-Id")
             )
             try:
-                path = request.url.path
+                path = _sanitize_request_path(request.url.path)
             except Exception:
                 path = f"require_scope:{required_scope}"
 

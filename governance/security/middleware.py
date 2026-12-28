@@ -12,6 +12,7 @@ token authentication, and replay prevention for the MasterDB Convergence API.
 from __future__ import annotations
 
 import logging
+import re
 import time
 import uuid
 from enum import Enum
@@ -102,6 +103,11 @@ def reset_spent_tokens() -> None:
     _TOKEN_METADATA.clear()
 
 
+def _sanitize_request_path(path: str) -> str:
+    """Redact raw grant tokens from URL paths before returning or logging errors."""
+    return re.sub(r"grant-[A-Za-z0-9_-]+", "[REDACTED_GRANT_TOKEN]", str(path))
+
+
 class ErrorBoundaryMiddleware(BaseHTTPMiddleware):
     """
     Zero unhandled 500 exceptions middleware.
@@ -110,40 +116,43 @@ class ErrorBoundaryMiddleware(BaseHTTPMiddleware):
     """
     async def dispatch(self, request: Request, call_next: Callable) -> Response:
         trace_id = str(uuid.uuid4())
+        safe_path = _sanitize_request_path(request.url.path)
         try:
             response = await call_next(request)
             response.headers["X-Trace-ID"] = trace_id
             return response
         except HTTPException as http_exc:
-            logger.info(f"HTTPException [{http_exc.status_code}] on {request.url.path}: {http_exc.detail}")
+            safe_detail = _sanitize_request_path(http_exc.detail) if isinstance(http_exc.detail, str) else http_exc.detail
+            logger.info(f"HTTPException [{http_exc.status_code}] on {safe_path}: {safe_detail}")
             return JSONResponse(
                 status_code=http_exc.status_code,
                 content={
                     "status": "error",
                     "error_type": "HTTPException",
                     "status_code": http_exc.status_code,
-                    "detail": http_exc.detail,
+                    "detail": safe_detail,
                     "trace_id": trace_id,
-                    "path": request.url.path,
+                    "path": safe_path,
                 },
                 headers={"X-Trace-ID": trace_id}
             )
         except SecurityError as sec_exc:
-            logger.warning(f"SecurityError [{sec_exc.status_code}] on {request.url.path}: {sec_exc.message}")
+            safe_message = _sanitize_request_path(sec_exc.message)
+            logger.warning(f"SecurityError [{sec_exc.status_code}] on {safe_path}: {safe_message}")
             return JSONResponse(
                 status_code=sec_exc.status_code,
                 content={
                     "status": "error",
                     "error_type": type(sec_exc).__name__,
                     "status_code": sec_exc.status_code,
-                    "detail": sec_exc.message,
+                    "detail": safe_message,
                     "trace_id": trace_id,
-                    "path": request.url.path,
+                    "path": safe_path,
                 },
                 headers={"X-Trace-ID": trace_id}
             )
         except Exception as exc:  # Catch-all boundary for unhandled exceptions
-            logger.error(f"ErrorBoundary caught unhandled exception on {request.url.path}: {exc}", exc_info=True)
+            logger.error(f"ErrorBoundary caught unhandled exception on {safe_path}: {_sanitize_request_path(str(exc))}", exc_info=True)
             return JSONResponse(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
                 content={
@@ -151,9 +160,9 @@ class ErrorBoundaryMiddleware(BaseHTTPMiddleware):
                     "error_type": "InternalServerError",
                     "status_code": 500,
                     "detail": "An internal boundary error occurred. Protected by ErrorBoundaryMiddleware.",
-                    "error_message": str(exc),
+                    "error_message": _sanitize_request_path(str(exc)),
                     "trace_id": trace_id,
-                    "path": request.url.path,
+                    "path": safe_path,
                 },
                 headers={"X-Trace-ID": trace_id}
             )

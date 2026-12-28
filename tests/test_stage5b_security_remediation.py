@@ -343,7 +343,7 @@ def test_grant_persistence_and_revocation_errors_sanitize_tokens(tmp_path, monke
     assert "grant-abc999" not in _sanitize_grant_error("failed with grant-abc999")
 
 
-def test_access_path_rejects_raw_token_without_echoing():
+def test_access_path_rejects_raw_token_without_echoing(caplog):
     client = TestClient(main.app)
     token = get_test_token(actor="DATA_CONSUMER", roles=["ecosystem-reader"])
     headers = {"Authorization": f"Bearer {token}"}
@@ -359,13 +359,19 @@ def test_access_path_rejects_raw_token_without_echoing():
     assert grant_res.status_code == 200
     raw_grant_token = grant_res.json()["access_token"]
 
-    get_res = client.get(f"/access/{raw_grant_token}", headers=headers)
-    assert get_res.status_code == 400
-    assert raw_grant_token not in get_res.text
+    caplog.clear()
+    with caplog.at_level("INFO"):
+        get_res = client.get(f"/access/{raw_grant_token}", headers=headers)
+        assert get_res.status_code == 400
+        assert raw_grant_token not in get_res.text
+        assert get_res.json()["error"]["path"] == "/access/[REDACTED_GRANT_TOKEN]"
 
-    del_res = client.delete(f"/access/{raw_grant_token}", headers=headers)
-    assert del_res.status_code == 400
-    assert raw_grant_token not in del_res.text
+        del_res = client.delete(f"/access/{raw_grant_token}", headers=headers)
+        assert del_res.status_code == 400
+        assert raw_grant_token not in del_res.text
+        assert del_res.json()["error"]["path"] == "/access/[REDACTED_GRANT_TOKEN]"
+
+    assert raw_grant_token not in caplog.text
 
 
 def test_request_id_only_and_mismatched_pair_denied(tmp_path):
