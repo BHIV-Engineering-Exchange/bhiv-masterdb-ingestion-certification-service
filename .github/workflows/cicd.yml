@@ -15,11 +15,6 @@ on:
         default: deploy
         type: choice
         options: [deploy, rollback]
-      allow_migration_rollback:
-        description: Confirm database schema compatibility for rollback
-        type: boolean
-        required: false
-        default: false
 
 permissions:
   contents: read
@@ -96,6 +91,10 @@ jobs:
 
       - name: Run application and governance tests
         run: python -m pytest -q
+
+      - name: Validate Docker image build on pull requests
+        if: github.event_name == 'pull_request'
+        run: docker build --tag masterdb-ci:validation -f Dockerfile .
 
   # ==========================================================
   # 2. BUILD AND PUSH PRODUCTION IMAGE
@@ -203,8 +202,6 @@ jobs:
       RELEASE_TAG: ${{ needs.build.outputs.release_tag }}
       IMAGE_DIGEST: ${{ needs.build.outputs.image_digest }}
       REQUESTED_ACTION: ${{ inputs.action }}
-      APPROVED_ROLLBACK: ${{ inputs.allow_migration_rollback }}
-      AUTO_ROLLBACK: ${{ vars.MASTERDB_AUTO_ROLLBACK }}
 
     steps:
 
@@ -233,7 +230,6 @@ jobs:
           [ "$VM_APP_DIR" = MASTERDB ]
 
           ACTION="${REQUESTED_ACTION:-deploy}"
-          ALLOW="false"
 
           if [ "$ACTION" = deploy ]; then
             test -n "$DOCKER_USERNAME"
@@ -242,18 +238,12 @@ jobs:
             [[ "$SHORT_SHA" =~ ^[a-f0-9]{7}$ ]]
             [[ "$IMAGE_DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]]
             [[ "$RELEASE_TAG" =~ ^${GITHUB_SHA}-${GITHUB_RUN_ID}-[0-9]+$ ]]
-            if [ "$APPROVED_ROLLBACK" = true ] || [ "$AUTO_ROLLBACK" = true ]; then
-              ALLOW=true
-            fi
-          elif [ "$ACTION" = rollback ]; then
-            test "$APPROVED_ROLLBACK" = true || { echo "::error::Confirm schema compatibility."; exit 1; }
-            ALLOW=true
-          else
+          elif [ "$ACTION" != rollback ]; then
+            echo "::error::Invalid deployment action."
             exit 1
           fi
 
           echo "ACTION=$ACTION" >> "$GITHUB_ENV"
-          echo "ALLOW=$ALLOW" >> "$GITHUB_ENV"
           echo "Production secrets and action validated."
 
       - name: Set up Docker Buildx
@@ -373,8 +363,7 @@ jobs:
           
           ACTION="${1:-}"
           TARGET_IMAGE="${2:-}"
-          ALLOW_ROLLBACK="${3:-false}"
-          STAGING="${4:-}"
+          STAGING="${3:-}"
           APP_DIR="${DEPLOY_DIR:-$HOME/MASTERDB}"
           API_IMAGE="bhiv/masterdb-ingestion-certification-service"
           CONTAINER_NAME="masterdb-api"
@@ -401,12 +390,10 @@ jobs:
               [[ -s "$STAGING/$BASE" ]] || die "Candidate Compose missing."
               ;;
             rollback)
-              [[ "$ALLOW_ROLLBACK" = true ]] || die "Confirm database schema compatibility."
               ;;
             *) die "Expected deploy or rollback." ;;
           esac
           
-          [[ "$ALLOW_ROLLBACK" =~ ^(true|false)$ ]] || die "Invalid rollback policy."
           cd "$APP_DIR"
           mkdir -p history
           chmod 700 history
@@ -473,6 +460,83 @@ jobs:
             return 1
           }
           
+          # Read-only schema fingerprint of the exact live database.
+          # The database URL is passed over stdin, not on the VM command line.
+          # pg_dump runs inside the existing PostgreSQL container, without
+          # restarting it or restoring data. Fail closed if an external DB
+          # cannot be reached by this client or is too new for its pg_dump.
+          schema_fingerprint() {
+            local env_file="$1"
+            python3 - "$env_file" <<'PY' |
+          import re, sys
+          from pathlib import Path
+          from urllib.parse import urlsplit
+
+          matches = [line.split("=", 1)[1] for line in Path(sys.argv[1]).read_text().splitlines()
+                     if line.startswith("MASTERDB_DATABASE_URL=")]
+          if len(matches) != 1:
+              raise SystemExit("ERROR: No unique database URL for schema check.")
+          raw = matches[0]
+          if not (raw.startswith("'") and raw.endswith("'")):
+              raise SystemExit("ERROR: Expected preserved, quoted database URL.")
+          url = raw[1:-1].replace("\\'", "'")
+          url = re.sub(r"^(postgres(?:ql)?)[+][a-zA-Z0-9_]+://", r"\1://", url)
+          try:
+              u = urlsplit(url)
+              valid = (u.scheme in ("postgres", "postgresql") and bool(u.hostname)
+                       and bool(u.path.strip("/")) and not any(c in url for c in "\r\n\x00"))
+          except ValueError:
+              valid = False
+          if not valid:
+              raise SystemExit("ERROR: Invalid database URL for schema check.")
+          print(url)
+          PY
+            timeout 90s "$DOCKER_BIN" exec -i "$POSTGRES_CONTAINER" sh -c '
+              IFS= read -r db_url || exit 1
+              PGOPTIONS="-c default_transaction_read_only=on -c statement_timeout=60000" \
+                pg_dump --schema-only --no-password --lock-wait-timeout=10000 --dbname="$db_url"
+            ' 2>/dev/null |
+            python3 -c 'import hashlib,sys
+          lines = sys.stdin.buffer.readlines()
+          stable = b"".join(line for line in lines if not line.startswith((b"\\restrict ", b"\\unrestrict ")))
+          if not stable.strip():
+              raise SystemExit("ERROR: Empty schema dump.")
+          print(hashlib.sha256(stable).hexdigest())'
+          }
+
+          schema_unchanged() {
+            local snapshot="$1" before after
+            postgres_healthy || { echo "Automatic rollback withheld: PostgreSQL is not healthy." >&2; return 1; }
+            [[ -s "$snapshot/schema.sha256" ]] || { echo "Automatic rollback withheld: no baseline schema fingerprint." >&2; return 1; }
+            before="$(cat "$snapshot/schema.sha256")" || return 1
+            [[ "$before" =~ ^[a-f0-9]{64}$ ]] || return 1
+            # Do not restore a snapshot pointing to a different database.
+            if ! python3 - .env "$snapshot/.env" <<'PY'
+          import sys
+          from pathlib import Path
+          def database_line(path):
+              lines = [line for line in Path(path).read_text().splitlines()
+                       if line.startswith("MASTERDB_DATABASE_URL=")]
+              if len(lines) != 1:
+                  raise SystemExit(1)
+              return lines[0]
+          raise SystemExit(0 if database_line(sys.argv[1]) == database_line(sys.argv[2]) else 1)
+          PY
+            then
+              echo "Automatic rollback withheld: active database configuration differs from snapshot." >&2
+              return 1
+            fi
+            if ! after="$(schema_fingerprint "$snapshot/.env")"; then
+              echo "Automatic rollback withheld: database compatibility check failed." >&2
+              return 1
+            fi
+            if [[ "$before" != "$after" ]]; then
+              echo "Automatic rollback withheld: database schema differs from baseline." >&2
+              return 1
+            fi
+            echo "Database schema fingerprint unchanged; API image rollback permitted."
+          }
+
           # ==========================================================
           # AUTOMATIC / MANUAL ROLLBACK
           # ==========================================================
@@ -492,6 +556,7 @@ jobs:
             validate_metadata || return 1
             postgres_healthy || return 1
           
+            schema_unchanged "$snapshot" || return 1
             log_event ROLLBACK_STARTED || return 1
             cp "$snapshot/.env" .env.restore && chmod 600 .env.restore && mv .env.restore .env || return 1
             cp "$snapshot/$BASE" "$BASE" || return 1
@@ -528,6 +593,7 @@ jobs:
           MASTERDB_PORT="$(docker_cmd inspect -f '{{(index (index .NetworkSettings.Ports "8000/tcp") 0).HostPort}}' "$CONTAINER_NAME")"
           export MASTERDB_PORT
           validate_metadata || die "Existing Compose project or port is unexpected."
+          HEALTH_RETRIES=1 health_check "$CURRENT_ID" || die "Existing API is not healthy; no verified rollback baseline."
           log_event DEPLOYMENT_STARTED
           
           # ----------------------------------------------------------
@@ -649,6 +715,12 @@ jobs:
           chmod 600 "$SNAPSHOT/.env" "$SNAPSHOT/.env.original"
           cp "$BASE" "$SNAPSHOT/$BASE"
           if [[ -f "$OVERRIDE" ]]; then cp "$OVERRIDE" "$SNAPSHOT/$OVERRIDE"; fi
+
+          # Capture the schema before replacing the API. This is evidence only,
+          # not a database backup and not proof of data-format compatibility.
+          BASELINE_SCHEMA="$(schema_fingerprint "$SNAPSHOT/.env")" || die "Schema check failed before deployment; production not modified."
+          [[ "$BASELINE_SCHEMA" =~ ^[a-f0-9]{64}$ ]] || die "Invalid baseline schema fingerprint."
+          printf '%s\n' "$BASELINE_SCHEMA" > "$SNAPSHOT/schema.sha256"
           
           # ----------------------------------------------------------
           # Deploy only the MasterDB API. Never recreate PostgreSQL.
@@ -676,14 +748,10 @@ jobs:
             elif [[ "$rc" -ne 0 && "$API_ATTEMPTED" = 1 ]]; then
               log_event DEPLOYMENT_FAILED || true
               echo "ERROR: Deployment failed." >&2
-              if [[ "$ALLOW_ROLLBACK" = true ]]; then
-                if restore_release "$SNAPSHOT"; then
-                  echo "Automatic rollback successful; failed deployment reported."
-                else
-                  echo "CRITICAL: Automatic rollback failed; operator review required." >&2
-                fi
+              if restore_release "$SNAPSHOT"; then
+                echo "Automatic rollback successful; failed deployment reported."
               else
-                echo "Automatic rollback withheld: confirm database migration compatibility and run manual rollback." >&2
+                echo "CRITICAL: Automatic rollback withheld or failed; operator review required." >&2
               fi
             fi
             exit "$rc"
@@ -755,7 +823,7 @@ jobs:
           fi
 
           "${SSH[@]}" \
-            "DEPLOY_DIR='$VM_APP_DIR' DOCKER_CONFIG=\"\$HOME/$STAGE/docker-config\" bash '$STAGE/deploy-remote.sh' '$ACTION' '${TARGET_IMAGE:-}' '$ALLOW' '$STAGE'"
+            "DEPLOY_DIR='$VM_APP_DIR' DOCKER_CONFIG=\"\$HOME/$STAGE/docker-config\" bash '$STAGE/deploy-remote.sh' '$ACTION' '${TARGET_IMAGE:-}' '$STAGE'"
 
       # ======================================================
       # DEPLOYMENT SUMMARY
@@ -775,7 +843,7 @@ jobs:
             if [ "$ACTION" = deploy ]; then
               echo "- Commit: $SHORT_SHA"
               echo "- Image digest: $IMAGE_DIGEST"
-              echo "- Automatic rollback allowed: $ALLOW"
+              echo "- Automatic API rollback: enabled; unchanged PostgreSQL schema required"
             fi
           } >> "$GITHUB_STEP_SUMMARY"
 
@@ -785,7 +853,8 @@ jobs:
           {
             echo "## MasterDB Production Failed"
             echo "- Review the failing step and remote deployment logs."
-            echo "- API rollback is attempted on deployment failure only when schema compatibility is confirmed."
+            echo "- API rollback is automatic if the saved PostgreSQL schema fingerprint is unchanged."
+            echo "- A schema change or unverifiable fingerprint blocks rollback; database recovery needs an approved procedure."
             echo "- PostgreSQL container and persistent data volumes are not deleted."
           } >> "$GITHUB_STEP_SUMMARY"
 

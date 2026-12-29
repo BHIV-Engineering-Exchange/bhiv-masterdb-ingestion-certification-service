@@ -71,6 +71,20 @@ elif a[:2] == ["image", "inspect"]:
     if ref in s["images"]:
         out(s["images"][ref])
     sys.exit(1)
+elif a[0] == "exec":
+    assert a[1:4] == ["-i", "masterdb-postgres", "sh"]
+    assert "pg_dump --schema-only --no-password" in a[-1]
+    db_url = sys.stdin.read().strip()
+    if db_url != s["db_url"]:
+        sys.exit(1)
+    if s["fail_schema_dump"] or (s["fail_schema_after_start"] and s["candidate_attempted"]):
+        sys.exit(1)
+    s["dump_count"] += 1
+    save()
+    print(r"\restrict " + str(s["dump_count"]))
+    print(s["schema"])
+    print(r"\unrestrict " + str(s["dump_count"]))
+    sys.exit(0)
 elif a[0] == "tag":
     s["images"][a[2]] = a[1]
     save()
@@ -107,6 +121,10 @@ elif a[0] == "compose":
         import re
         ref = re.search(r'image: "?([^"\s]+)', Path(files[-1]).read_text()).group(1)
         desired = s["images"][ref]
+        if desired == s["new_id"]:
+            s["candidate_attempted"] = True
+            if s["schema_change_on_start"]:
+                s["schema"] = "CREATE TABLE changed_schema(id bigint);"
         if s["fail_start"] and desired == s["new_id"]:
             s["api_exists"] = False
             save()
@@ -141,12 +159,16 @@ class TestUnifiedGovernance(unittest.TestCase):
         self.assertEqual(events["pull_request"]["branches"], ["main"])
         inputs = events["workflow_dispatch"]["inputs"]
         self.assertEqual(set(inputs["action"]["options"]), {"deploy", "rollback"})
-        self.assertIs(inputs["allow_migration_rollback"]["default"], False)
+        self.assertEqual(set(inputs), {"action"})
 
     def test_ci_and_production_dependency_and_event_guards(self):
         jobs = read_workflow()["jobs"]
         self.assertEqual(set(jobs), {"validate", "build", "deploy"})
         self.assertNotIn("secrets.", yaml.safe_dump(jobs["validate"]))
+        build_pr = next(s for s in jobs["validate"]["steps"]
+                        if s.get("name") == "Validate Docker image build on pull requests")
+        self.assertEqual(build_pr["if"], "github.event_name == 'pull_request'")
+        self.assertNotIn("--push", build_pr["run"])
         self.assertEqual(jobs["build"]["needs"], "validate")
         condition = jobs["build"]["if"]
         for key in ("refs/heads/main", "github.event_name == 'push'", "inputs.action == 'deploy'"):
@@ -244,19 +266,20 @@ class TestUnifiedGovernance(unittest.TestCase):
                        VM_USERNAME="test", VM_PASSWORD="dummy",
                        VM_APP_DIR="MASTERDB", DOCKER_USERNAME="bhiv", DOCKER_PASSWORD="dummy",
                        SHORT_SHA="a" * 7, IMAGE_DIGEST=NEW_ID,
-                       RELEASE_TAG="a" * 40 + "-123-1", REQUESTED_ACTION="",
-                       APPROVED_ROLLBACK="", AUTO_ROLLBACK="")
+                       RELEASE_TAG="a" * 40 + "-123-1", REQUESTED_ACTION="")
             env.pop("VM_SSH_KNOWN_HOSTS", None)
             result = subprocess.run(["bash", "-c", step["run"]], env=env,
                                     capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual(output.read_text(), "ACTION=deploy\nALLOW=false\n")
+            self.assertEqual(output.read_text(), "ACTION=deploy\n")
+            self.assertNotIn("APPROVED_ROLLBACK", yaml.safe_dump(job))
+            self.assertNotIn("MASTERDB_AUTO_ROLLBACK", yaml.safe_dump(job))
             output.unlink()
             result = subprocess.run(["bash", "-c", step["run"]],
-                                    env=dict(env, AUTO_ROLLBACK="true"),
+                                    env=dict(env, REQUESTED_ACTION="rollback"),
                                     capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual(output.read_text(), "ACTION=deploy\nALLOW=true\n")
+            self.assertEqual(output.read_text(), "ACTION=rollback\n")
 
 
 @unittest.skipUnless(shutil.which("bash") and shutil.which("flock"), "Linux Bash/flock needed")
@@ -287,6 +310,9 @@ class TestVMDeployment(unittest.TestCase):
             "fail_config": False, "fail_active_config": False, "fail_start": False,
             "new_ref": NEW_REF, "db_url": DB_URL, "candidate_db_url": None,
             "candidate_volume": "masterdb_datasets",
+            "schema": "CREATE TABLE example(id integer);", "dump_count": 0,
+            "fail_schema_dump": False, "fail_schema_after_start": False,
+            "schema_change_on_start": False, "candidate_attempted": False,
         }))
         self.log.touch()
         for name, code in (("docker", MOCK_DOCKER), ("curl", MOCK_CURL)):
@@ -308,9 +334,9 @@ class TestVMDeployment(unittest.TestCase):
         data.update(kwargs)
         self.state.write_text(json.dumps(data))
 
-    def run_deploy(self, action="deploy", ref=NEW_REF, allow="true"):
+    def run_deploy(self, action="deploy", ref=NEW_REF):
         return subprocess.run(
-            ["bash", str(self.script), action, ref, allow, str(self.stage)],
+            ["bash", str(self.script), action, ref, str(self.stage)],
             env=self.env, text=True, capture_output=True, timeout=30,
         )
 
@@ -349,6 +375,7 @@ class TestVMDeployment(unittest.TestCase):
         self.check_state(NEW_ID, "preserved")
         snapshot = self.deploy / (self.deploy / "history/previous_release").read_text().strip()
         self.assertEqual((snapshot / "image.id").read_text().strip(), OLD_ID)
+        self.assertRegex((snapshot / "schema.sha256").read_text().strip(), r"^[a-f0-9]{64}$")
         self.assertEqual((snapshot / ".env.original").read_text(), self.original_env)
         self.assertIn("MASTERDB_DATABASE_URL='" + DB_URL + "'", (snapshot / ".env").read_text())
         self.assertEqual((snapshot / ".env").stat().st_mode & 0o777, 0o600)
@@ -376,16 +403,52 @@ class TestVMDeployment(unittest.TestCase):
         self.assertIn("Automatic rollback successful", result.stdout)
         self.check_state(OLD_ID, "preserved")
 
-    def test_schema_guard_and_manual_rollback_even_if_api_missing(self):
-        self.modify_state(fail_start=True)
-        result = self.run_deploy(allow="false")
+    def test_schema_change_blocks_automatic_and_manual_rollback(self):
+        self.modify_state(fail_ready=True, schema_change_on_start=True)
+        result = self.run_deploy()
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("Automatic rollback withheld", result.stderr)
-        result = self.run_deploy(action="rollback", ref="", allow="false")
-        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("database schema differs from baseline", result.stderr)
+        self.assertNotIn("Automatic rollback successful", result.stdout)
+        self.check_state(NEW_ID, "preserved")
         result = self.run_deploy(action="rollback", ref="")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("database schema differs from baseline", result.stderr)
+        self.check_state(NEW_ID, "preserved")
+
+    def test_missing_schema_baseline_blocks_manual_rollback(self):
+        result = self.run_deploy()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.check_state(OLD_ID, "preserved")
+        snapshot = self.deploy / (self.deploy / "history/previous_release").read_text().strip()
+        (snapshot / "schema.sha256").unlink()
+        result = self.run_deploy(action="rollback", ref="")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("no baseline schema fingerprint", result.stderr)
+        self.check_state(NEW_ID, "preserved")
+
+    def test_schema_dump_failure_blocks_deploy_before_api_replacement(self):
+        self.modify_state(fail_schema_dump=True)
+        result = self.run_deploy()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Schema check failed before deployment", result.stderr)
+        self.check_state(OLD_ID, "original")
+        self.assertNotIn(" up ", self.log.read_text())
+        self.assertNotIn(DB_URL, result.stdout + result.stderr + self.log.read_text())
+
+    def test_schema_dump_failure_after_start_withholds_rollback(self):
+        self.modify_state(fail_ready=True, fail_schema_after_start=True)
+        result = self.run_deploy()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("database compatibility check failed", result.stderr)
+        self.check_state(NEW_ID, "preserved")
+
+    def test_changed_live_db_config_blocks_manual_rollback(self):
+        result = self.run_deploy()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        env_file = self.deploy / ".env"
+        env_file.write_text(env_file.read_text().replace("@postgres:", "@new-db:"))
+        result = self.run_deploy(action="rollback", ref="")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("active database configuration differs from snapshot", result.stderr)
 
     def test_manual_rollback_verifies_image_identity(self):
         result = self.run_deploy()
@@ -406,7 +469,7 @@ class TestVMDeployment(unittest.TestCase):
 
     def test_active_config_failure_restores_files_without_schema_approval(self):
         self.modify_state(fail_active_config=True)
-        result = self.run_deploy(allow="false")
+        result = self.run_deploy()
         self.assertNotEqual(result.returncode, 0)
         self.check_state(OLD_ID, "original")
         self.assertFalse((self.deploy / "history/previous_release").exists())
