@@ -48,6 +48,8 @@ def _authorize_cmo_principal(identity: AuthIdentity) -> None:
     entitled_cmo = bool(
         registry and registry._is_actor_entitled_to_application(identity.actor, identity.roles, "CMO_AGENT")
     )
+    if not entitled_cmo and identity.is_service_identity:
+        entitled_cmo = "cmo_agent" in {e.strip().lower() for e in (identity.entitlements or []) if e}
     if not entitled_cmo:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -55,8 +57,11 @@ def _authorize_cmo_principal(identity: AuthIdentity) -> None:
         )
 
 
+_SAFE_TENANT_RE = re.compile(r"^[A-Za-z0-9._:/-]{1,128}$")
+
+
 def _resolve_tenant_id(identity: AuthIdentity, requested_tenant: Optional[str]) -> str:
-    """Derive tenant_id from verified JWT identity and reject unauthorized cross-tenant headers."""
+    """Derive tenant_id from verified JWT identity and reject malformed or unauthorized cross-tenant headers."""
     actor_clean = re.sub(r"[^A-Za-z0-9_]", "_", identity.actor.strip()).upper()
     allowed_env = os.environ.get(f"AUTH_ALLOWED_TENANTS_{actor_clean}", "").strip()
     default_tenant = f"tenant:{identity.actor.strip().lower()}"
@@ -65,8 +70,13 @@ def _resolve_tenant_id(identity: AuthIdentity, requested_tenant: Optional[str]) 
     else:
         allowed = [default_tenant]
 
-    if requested_tenant and requested_tenant.strip():
+    if requested_tenant is not None:
         req_t = requested_tenant.strip()
+        if not req_t or not _SAFE_TENANT_RE.fullmatch(req_t):
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Malformed X-Tenant-Id header.",
+            )
         if req_t not in allowed:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,

@@ -8,7 +8,7 @@ import time
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
-from auth.dependencies import get_identity, require_admin_operator
+from auth.dependencies import get_identity, require_admin_operator, require_pravah_event_writer
 from auth.models import AuthIdentity
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -69,7 +69,7 @@ class DeterministicRunRequest(BaseModel):
 async def ingest_event(
     event: PravahEvent,
     request: Request,
-    identity: AuthIdentity = Depends(require_admin_operator),
+    identity: AuthIdentity = Depends(require_pravah_event_writer),
 ) -> EventIngestResponse:
     """
     Ingest a validated event into the Pravah replay ledger and execute

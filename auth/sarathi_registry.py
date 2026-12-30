@@ -28,6 +28,11 @@ POLICY_OPERATION_MAP: Dict[str, Dict[str, object]] = {
     "masterdb.tantra.retrieve@v1": {"operation": "tantra:retrieve", "is_write": False, "confirmed": False},
     "masterdb.capabilities.read@v1": {"operation": "capabilities:read", "is_write": False, "confirmed": False},
     "masterdb.read@v1": {"operation": "masterdb:read", "is_write": False, "confirmed": True},
+    # Proposed CMO & Pravah policies (awaiting MasterDB & Sarathi owner confirmation before production activation).
+    "masterdb.cmo.workflows.read@v1": {"operation": "cmo:workflows:read", "is_write": False, "confirmed": False},
+    "masterdb.cmo.workflows.write@v1": {"operation": "cmo:workflows:write", "is_write": True, "confirmed": False},
+    "masterdb.pravah.events.write@v1": {"operation": "pravah:events:write", "is_write": True, "confirmed": False},
+    "masterdb.pravah.ledger.read@v1": {"operation": "pravah:ledger:read", "is_write": False, "confirmed": False},
 }
 
 
@@ -101,7 +106,12 @@ class SarathiCallerRegistry:
             except SarathiAuthorizationError as exc:
                 raise ValueError(str(exc)) from exc
             parsed[str(eval_id)] = policy_obj
-        return cls(parsed)
+        from services.vajra.schema import is_production_env
+        allow_unconfirmed = (
+            not is_production_env()
+            and os.environ.get("AUTH_SARATHI_ALLOW_UNCONFIRMED_POLICIES", "false").strip().lower() in ("true", "1", "yes")
+        )
+        return cls(parsed, allow_unconfirmed_policies=allow_unconfirmed)
 
     def get_caller(self, evaluator_id: str) -> Optional[SarathiCallerPolicy]:
         return self._callers.get(evaluator_id)
