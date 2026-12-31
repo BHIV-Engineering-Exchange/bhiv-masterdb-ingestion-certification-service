@@ -309,3 +309,60 @@ def test_production_key_isolation_rejects_unknown_throwaway_and_missing_keys(tmp
     )
     with pytest.raises(AuthTokenError):
         no_key_auth.decode_token(tok_test_key)
+
+
+def test_hemanth_official_sarathi_minted_samples_against_masterdb_auth_service(tmp_path):
+    """Verify all 5 cases using Hemanth's official Sarathi-minted nonprod samples against MasterDB AuthService."""
+    from pathlib import Path
+
+    fix_dir = Path(__file__).resolve().parent / "fixtures" / "sarathi_nonprod"
+    samples = json.loads((fix_dir / "sarathi_masterdb_nonprod_samples.json").read_text(encoding="utf-8"))
+    jwks = json.loads((fix_dir / "sarathi_masterdb_nonprod_jwks.json").read_text(encoding="utf-8"))
+    sample_jwt_file = (fix_dir / "sarathi_masterdb_nonprod_sample.jwt").read_text(encoding="utf-8").strip()
+
+    assert samples["tokens"]["valid"]["token"] == sample_jwt_file
+    verify_at = int(samples["verify_at_unix"])
+    pinned = {k["kid"]: k["x"] for k in jwks["keys"]}
+    callers = {
+        caller_id: SarathiCallerPolicy(
+            evaluator_id=caller_id,
+            enabled=True,
+            roles=["ecosystem-reader"],
+            scopes=["masterdb:capabilities:read"],
+            allowed_policies=["masterdb.read@v1"],
+            allowed_operations=["masterdb:read"],
+        )
+        for caller_id in samples["entitled_callers_for_this_sample"]
+    }
+    auth_svc = AuthService(
+        secret_key="test-local-secret-only-not-prod-0123456789",
+        sarathi_pinned_keys=json.dumps(pinned),
+        sarathi_issuer=samples["issuer"],
+        sarathi_audience=samples["audience"],
+        sarathi_registry=SarathiCallerRegistry(callers),
+        sarathi_replay_store=SarathiReplayStore(database_url=f"sqlite:///{(tmp_path / 'official_samples_replay.db').as_posix()}"),
+    )
+
+    # 1. Entitled caller with masterdb audience at verify_at_unix: ACCEPT
+    ident = auth_svc.decode_token(sample_jwt_file, now=verify_at)
+    assert ident.actor == "bhiv.sample.masterdb_client.nonprod.v1"
+    assert ident.auth_method == "EdDSA"
+    assert ident.is_service_identity is True
+    assert ident.policy_reference == "masterdb.read@v1"
+
+    # 2. Repeated accepted token at verify_at_unix: REJECT (replay)
+    with pytest.raises(AuthTokenError, match="REPLAY"):
+        auth_svc.decode_token(sample_jwt_file, now=verify_at)
+
+    # 3. Unknown caller at verify_at_unix: REJECT
+    with pytest.raises(AuthTokenError, match="not registered"):
+        auth_svc.decode_token(samples["tokens"]["unknown_caller"]["token"], now=verify_at)
+
+    # 4. workflow-executor audience at verify_at_unix: REJECT
+    with pytest.raises(AuthTokenError, match="(?i)audience"):
+        auth_svc.decode_token(samples["tokens"]["wrong_audience"]["token"], now=verify_at)
+
+    # 5. Expired samples at actual current time (now=None): REJECT
+    for key_name in ("valid", "unknown_caller", "wrong_audience"):
+        with pytest.raises(AuthTokenError):
+            auth_svc.decode_token(samples["tokens"][key_name]["token"], now=None)

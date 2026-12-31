@@ -41,7 +41,12 @@ Defined in `bhiv-masterdb-eddsa/auth/sarathi_registry.py` (`POLICY_OPERATION_MAP
 
 ## 4. Test Evidence Summary
 
-- **MasterDB Signing-Vector & CMO EdDSA Security Suite (`pytest tests/test_cmo_sarathi_eddsa_security.py tests/test_sarathi_eddsa_v15_security.py -v`):** **16 passed in 5.37s** (including byte-for-byte request signature from seed, `decision_hash` & `decision_id` recomputation, AND `decision["signature"]["value"]` verification against official throwaway public key `33490a5ee7ce06001b3aea05d80b14dd9082b7731f576bcbb732f515edf4c849`).
+- **MasterDB Signing-Vector, Official Sarathi-Minted Sample & CMO EdDSA Security Suite (`pytest tests/test_cmo_sarathi_eddsa_security.py tests/test_sarathi_eddsa_v15_security.py -v`):** **17 passed in 5.81s**
+  - Includes Hemanth's official `sarathi_masterdb_nonprod_samples.json`, `sarathi_masterdb_nonprod_sample.jwt`, and `sarathi_masterdb_nonprod_jwks.json` tested against MasterDB's actual `AuthService.decode_token` at `verify_at_unix=1797243981` (`valid`: ACCEPT, repeated `valid`: REJECT `REPLAY`, `unknown_caller`: REJECT, `wrong_audience`: REJECT, expired at current time: REJECT).
+  - Includes byte-for-byte request signature from seed, `decision_hash` & `decision_id` recomputation, and `decision["signature"]["value"]` verification against official throwaway public key `33490a5ee7ce06001b3aea05d80b14dd9082b7731f576bcbb732f515edf4c849`.
+- **CMO Outbound Sarathi EdDSA Security Suite (`pytest tests/security/test_sarathi_outbound_eddsa_security.py -v`):** **7 passed in 0.93s**.
+- **CMO Full Regression (`pytest -q --tb=short`):** **290 passed, 0 failed in 67.43s**.
+- **Isolated Docker PG16 + Contract v1.5 Sarathi E2E (`SARATHI_EDDSA_PG16_E2E_PASSED`):** **6/6 PASS**, `CLEANUP_CTR=0 CLEANUP_VOL=0 CLEANUP_NET=0`.
 - **CMO Outbound Sarathi EdDSA Security Suite (`pytest tests/security/test_sarathi_outbound_eddsa_security.py -v`):** **7 passed in 0.93s**.
 - **Review Reports:**
   1. `CMO_MASTERDB_EDDSA_IMPLEMENTATION_REPORT.md`
@@ -53,12 +58,7 @@ Defined in `bhiv-masterdb-eddsa/auth/sarathi_registry.py` (`POLICY_OPERATION_MAP
 
 ---
 
-## 5. Missing Official Sample Fixtures (Submission Blocker) & Future Registration Rule
+## 5. Official Non-Prod Sample Fixtures & Future Registration Rule
 
-- **Unmet Phase 2 Condition:** The following 4 official Sarathi-minted sample files from Hemanth were **not found** in the workspace, repositories, or `Downloads` (`task-1329`):
-  - `sarathi_masterdb_nonprod_samples.json`
-  - `sarathi_masterdb_nonprod_sample.jwt`
-  - `sarathi_masterdb_nonprod_jwks.json`
-  - `verify_sarathi_token_for_masterdb.py`
-  - Per strict policy (*"Do not fabricate missing official fixtures"* / *"Stop and report any unmet mandatory submission condition"*), **Phase 6 (`git push` / draft PR creation) is held** until these 4 files are supplied and verified against MasterDB's actual `AuthService`.
+- **Official Non-Prod Sample Fixtures Integrated:** `tests/fixtures/sarathi_nonprod/` (`sarathi_masterdb_nonprod_samples.json`, `sarathi_masterdb_nonprod_sample.jwt`, `sarathi_masterdb_nonprod_jwks.json`, `verify_sarathi_token_for_masterdb.py`) — test-only fixtures, never trusted in production.
 - **Future Registration Requirement (Hemanth):** Before registering any live caller, the key owner and Hemanth must **directly compare all 64 hexadecimal characters** of both public keys and the API-key SHA-256 over an authenticated communication channel; proof of possession alone is insufficient.

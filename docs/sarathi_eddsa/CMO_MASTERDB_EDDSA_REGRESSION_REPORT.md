@@ -4,21 +4,21 @@
 
 ---
 
-## 1. CMO Regression (`bhiv-cmo-eddsa` @ `bc816667c87fd4048f63dcbee8db55e0b3688e8d`)
+## 1. CMO Regression (`bhiv-cmo-eddsa`)
 
 - **Compilation (`python -m compileall -q src tests`):** Exit `0`
-- **Full Pytest (`python -m pytest -q --tb=short`):** **287 passed, 0 failed in 56.79s**
+- **Full Pytest (`python -m pytest -q --tb=short`):** **290 passed, 0 failed in 67.43s**
   - Baseline before changes: `283 passed`
-  - Added tests: `4` new security tests in `tests/security/test_sarathi_outbound_eddsa_security.py`
-  - All `287/287` passed with zero regressions and zero weakened assertions.
+  - Added tests: `7` new security & Contract v1.5 tests in `tests/security/test_sarathi_outbound_eddsa_security.py`
+  - All `290/290` passed with zero regressions and zero weakened assertions.
 
 ---
 
-## 2. MasterDB Regression (`bhiv-masterdb-eddsa` @ `de2b4190d93c142682cfcd2045a45ff6f39a1f33`)
+## 2. MasterDB Regression (`bhiv-masterdb-eddsa`)
 
 - **Compilation (`python -m compileall -q auth api security services tests`):** Exit `0`
-- **Full Pytest (`python -m pytest -q --tb=short`):** **1362 passed, 22 skipped, 2 failed in 556.26s (0:09:16)**
-  - **New & Sarathi Security Suites:** `14/14 passed` (`tests/test_cmo_sarathi_eddsa_security.py` + `tests/test_sarathi_eddsa_v15_security.py`).
+- **Full Pytest (`python -m pytest -q --tb=short`):** **1365 passed, 22 skipped, 2 failed in 444.80s (0:07:24)**
+  - **New, Official Sample & Sarathi Security Suites:** `17/17 passed` (`tests/test_cmo_sarathi_eddsa_security.py` + `tests/test_sarathi_eddsa_v15_security.py`, using `tests/fixtures/sarathi_nonprod/`).
   - **Analysis of the 2 Windows Failures (Proved Pre-Existing & Windows-Only):**
     1. `tests/test_cicd_deployment_governance.py::TestUnifiedGovernance::test_push_deploy_works_without_reviewer_approval`
     2. `tests/test_cicd_deployment_governance.py::TestUnifiedGovernance::test_ssh_configuration_without_known_hosts_secret`

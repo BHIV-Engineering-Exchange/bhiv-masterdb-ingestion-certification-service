@@ -1,0 +1,134 @@
+{
+  "audience": "masterdb",
+  "entitled_callers_for_this_sample": [
+    "bhiv.sample.masterdb_client.nonprod.v1"
+  ],
+  "issuer": "https://sarathi.nonprod.invalid/authority",
+  "jwks": {
+    "issued_at": "2026-12-14T10:26:16Z",
+    "issuer": "https://sarathi.nonprod.invalid/authority",
+    "keys": [
+      {
+        "alg": "EdDSA",
+        "crv": "Ed25519",
+        "iat": 1797243976,
+        "kid": "619dc8d117f5b6ceb94dd92594e17cb613e0f2a505bde77b53e0f5ca47c6f47c",
+        "kty": "OKP",
+        "source": "current",
+        "use": "sig",
+        "x": "iwl2enov53bFAt2nanR7UoKgi-vvXeKf9nOuR80qmTU",
+        "x5t#S256": "332190cca6796b63e048854cba695770e8e941f960b3ad22c39af3f6664055c3"
+      }
+    ],
+    "registry_version": 1,
+    "schema_version": "sarathi.jwt-authority/v15.6"
+  },
+  "note_on_time": "All three tokens expire 60 s after iat. Verify them with the clock fixed at verify_at_unix; at the real time they must be rejected as expired.",
+  "tokens": {
+    "unknown_caller": {
+      "purpose": "a valid Sarathi token for MasterDB from a caller MasterDB has not entitled",
+      "expected_at_masterdb": "reject: sarathi:evaluator_id is not in MasterDB's caller table",
+      "token": "eyJhbGciOiJFZERTQSIsImtpZCI6IjYxOWRjOGQxMTdmNWI2Y2ViOTRkZDkyNTk0ZTE3Y2I2MTNlMGYyYTUwNWJkZTc3YjUzZTBmNWNhNDdjNmY0N2MiLCJ0eXAiOiJKV1QifQ.eyJhdWQiOiJtYXN0ZXJkYiIsImV4cCI6MTc5NzI0NDAzNiwiaWF0IjoxNzk3MjQzOTc2LCJpc3MiOiJodHRwczovL3NhcmF0aGkubm9ucHJvZC5pbnZhbGlkL2F1dGhvcml0eSIsImp0aSI6IjMzMzhmYzliLWIzNDctNGNhNy04MzFkLWVhMDIyY2YwNjcyOCIsIm5iZiI6MTc5NzI0Mzk3Niwic2FyYXRoaTpjaGFpbl9iaW5kaW5nX2hhc2giOiI5MTBiYjZiYjFjYWZkMDYyMGM3ZTBmY2ZkNjdlZGM2ZTk1MmU4NzdjNWIxNmU1NmRhMGUyYTRmNTcyZTc3MjJjIiwic2FyYXRoaTpjb3JyZWxhdGlvbl9pZCI6Im5vbnByb2QtbWFzdGVyZGItc2FtcGxlLWNvcnItMDAwMyIsInNhcmF0aGk6ZGVjaXNpb25fY29yZV9oYXNoIjoiYzFjYzk1ZWQxNjhiZTJmY2ZkZGRmOWY2ZTMzNzkzNjk0OTRiN2UzYTAwZTBjZmY4MDdkN2FmNjIyMjE5M2JhNiIsInNhcmF0aGk6ZGVjaXNpb25faGFzaCI6ImZmODdjYzQ5NWFlYTcyMWRmNDdiNzI5Njg5Y2I1MTY2M2EwZDM3MWZmM2IxZjhlOWEwNmZhNjFmNWUzZjZjN2UiLCJzYXJhdGhpOmRlY2lzaW9uX2lkIjoiYTEwYWE3OTAtOTYyYi03ZTZhLTJlMGEtMGFiMTU3MDIzNGI4Iiwic2FyYXRoaTplbmZvcmNlbWVudF9oYXNoIjoiMjJmY2RhMzY5MGQ5OWNkZWFkNzQwZThlMzJhM2Q1MTk4ODA2NzczNWIyM2RhMjRmZWZhODhhZDkyZWY3MzY0MSIsInNhcmF0aGk6ZXZhbHVhdG9yX2lkIjoiYmhpdi5zYW1wbGUub3RoZXJfY2xpZW50Lm5vbnByb2QudjEiLCJzYXJhdGhpOmV4ZWN1dGlvbl9pZCI6Im5vbnByb2QtbWFzdGVyZGItc2FtcGxlLWV4ZWMtMDAwMyIsInNhcmF0aGk6bGVnYWN5X2lzc3VlciI6InNhcmF0aGktZW5mb3JjZW1lbnQtYWRhcHRlciIsInNhcmF0aGk6cG9saWN5X3JlZmVyZW5jZSI6Im1hc3RlcmRiLnJlYWRAdjEiLCJzYXJhdGhpOnJlc3BvbnNlX2hhc2giOiI4YWYzMDRlZGZkMDcxNGZlNGVjNzJjNzdmZmM5ZjA4ZWNmYzk3YzgwMTZlYjU3YmExMDQ2M2NlNjdjMmUyMzAzIiwic2FyYXRoaTpzY2hlbWFfdmVyc2lvbiI6InNhcmF0aGkuY2FwYWJpbGl0eS1qd3QvdjEuMCIsInNhcmF0aGk6dHJhY2VfaWQiOiJub25wcm9kLW1hc3RlcmRiLXNhbXBsZS10cmFjZS0wMDAzIiwic2FyYXRoaTp2ZXJkaWN0IjoiQUxMT1ciLCJzdWIiOiJhMTBhYTc5MC05NjJiLTdlNmEtMmUwYS0wYWIxNTcwMjM0YjgifQ.8lF1o2N9WcENlISBX_o-bFEPmq6bTZ5zRRIW3gK3r8Bzgjx-aLUplu90reEaVX1kX7M9fyRtGAcA6u6dLCslCg",
+      "decoded_header": {
+        "alg": "EdDSA",
+        "kid": "619dc8d117f5b6ceb94dd92594e17cb613e0f2a505bde77b53e0f5ca47c6f47c",
+        "typ": "JWT"
+      },
+      "decoded_claims": {
+        "aud": "masterdb",
+        "exp": 1797244036,
+        "iat": 1797243976,
+        "iss": "https://sarathi.nonprod.invalid/authority",
+        "jti": "3338fc9b-b347-4ca7-831d-ea022cf06728",
+        "nbf": 1797243976,
+        "sarathi:chain_binding_hash": "910bb6bb1cafd0620c7e0fcfd67edc6e952e877c5b16e56da0e2a4f572e7722c",
+        "sarathi:correlation_id": "nonprod-masterdb-sample-corr-0003",
+        "sarathi:decision_core_hash": "c1cc95ed168be2fcfdddf9f6e3379369494b7e3a00e0cff807d7af6222193ba6",
+        "sarathi:decision_hash": "ff87cc495aea721df47b729689cb51663a0d371ff3b1f8e9a06fa61f5e3f6c7e",
+        "sarathi:decision_id": "a10aa790-962b-7e6a-2e0a-0ab1570234b8",
+        "sarathi:enforcement_hash": "22fcda3690d99cdead740e8e32a3d51988067735b23da24fefa88ad92ef73641",
+        "sarathi:evaluator_id": "bhiv.sample.other_client.nonprod.v1",
+        "sarathi:execution_id": "nonprod-masterdb-sample-exec-0003",
+        "sarathi:legacy_issuer": "sarathi-enforcement-adapter",
+        "sarathi:policy_reference": "masterdb.read@v1",
+        "sarathi:response_hash": "8af304edfd0714fe4ec72c77ffc9f08ecfc97c8016eb57ba10463ce67c2e2303",
+        "sarathi:schema_version": "sarathi.capability-jwt/v1.0",
+        "sarathi:trace_id": "nonprod-masterdb-sample-trace-0003",
+        "sarathi:verdict": "ALLOW",
+        "sub": "a10aa790-962b-7e6a-2e0a-0ab1570234b8"
+      },
+      "capability_token_audience": "masterdb"
+    },
+    "valid": {
+      "purpose": "a token for MasterDB from a caller MasterDB has entitled",
+      "expected_at_masterdb": "accept",
+      "token": "eyJhbGciOiJFZERTQSIsImtpZCI6IjYxOWRjOGQxMTdmNWI2Y2ViOTRkZDkyNTk0ZTE3Y2I2MTNlMGYyYTUwNWJkZTc3YjUzZTBmNWNhNDdjNmY0N2MiLCJ0eXAiOiJKV1QifQ.eyJhdWQiOiJtYXN0ZXJkYiIsImV4cCI6MTc5NzI0NDAzNiwiaWF0IjoxNzk3MjQzOTc2LCJpc3MiOiJodHRwczovL3NhcmF0aGkubm9ucHJvZC5pbnZhbGlkL2F1dGhvcml0eSIsImp0aSI6IjQ1YzlkZmIyLTdkN2UtNDVjNy04YmMzLTM1NTE3ZGE2NDkwOSIsIm5iZiI6MTc5NzI0Mzk3Niwic2FyYXRoaTpjaGFpbl9iaW5kaW5nX2hhc2giOiI3OTQyZDc5MTkxNWY1MmEzMDg0ZTkzNzQ1ZDM3YWFmNzdjODhhN2E0YTZlNmEyZjYzZDQwNDU4OGJkNjUyZjIwIiwic2FyYXRoaTpjb3JyZWxhdGlvbl9pZCI6Im5vbnByb2QtbWFzdGVyZGItc2FtcGxlLWNvcnItMDAwMSIsInNhcmF0aGk6ZGVjaXNpb25fY29yZV9oYXNoIjoiOGUyNjkxYmQ0NWZiMjk4MjAxOGUwMTcwYTJjM2QyY2MxMTEwZWMxNTUzMGU3MTk5Y2NkYzc4YmEzNjcyNmFjMCIsInNhcmF0aGk6ZGVjaXNpb25faGFzaCI6IjMzNWM4Y2M0ZGY5MTcwN2NmNmZjM2ExMjBiZWEyZjJjZWM0OTlkYmFjNTZmZGU3NGU2NjkwNTI2ZWE4NTI2NWUiLCJzYXJhdGhpOmRlY2lzaW9uX2lkIjoiODA3ZDA4MjUtNTE2NC03M2U4LWE0YzYtZTFiYTk1MjQ1MjlkIiwic2FyYXRoaTplbmZvcmNlbWVudF9oYXNoIjoiNWQ3NTdkYWZjOTNmZDEyN2VkNjZiNjU3YThiM2Y2ODYyMWFjMjMyNjhkMDc1ODQ4MWU2NDg5NTRjZmNlZGZhYyIsInNhcmF0aGk6ZXZhbHVhdG9yX2lkIjoiYmhpdi5zYW1wbGUubWFzdGVyZGJfY2xpZW50Lm5vbnByb2QudjEiLCJzYXJhdGhpOmV4ZWN1dGlvbl9pZCI6Im5vbnByb2QtbWFzdGVyZGItc2FtcGxlLWV4ZWMtMDAwMSIsInNhcmF0aGk6bGVnYWN5X2lzc3VlciI6InNhcmF0aGktZW5mb3JjZW1lbnQtYWRhcHRlciIsInNhcmF0aGk6cG9saWN5X3JlZmVyZW5jZSI6Im1hc3RlcmRiLnJlYWRAdjEiLCJzYXJhdGhpOnJlc3BvbnNlX2hhc2giOiJhMDRjODhjMGFmYzQ4OGY4MDUwMzcwYTZkMGNiMzZiYjVjOTllNWIzMGU5OTE5ODNjMDgzMGI4MDIzYzZlZTdkIiwic2FyYXRoaTpzY2hlbWFfdmVyc2lvbiI6InNhcmF0aGkuY2FwYWJpbGl0eS1qd3QvdjEuMCIsInNhcmF0aGk6dHJhY2VfaWQiOiJub25wcm9kLW1hc3RlcmRiLXNhbXBsZS10cmFjZS0wMDAxIiwic2FyYXRoaTp2ZXJkaWN0IjoiQUxMT1ciLCJzdWIiOiI4MDdkMDgyNS01MTY0LTczZTgtYTRjNi1lMWJhOTUyNDUyOWQifQ.RKksCmgVdZt2oD5CG2I7Oj6XNHfns_UwhYazaiv63WRB47EWbGxsRZYDupICjk2DibnxMu7Eh3GXx-y0NQasCg",
+      "decoded_header": {
+        "alg": "EdDSA",
+        "kid": "619dc8d117f5b6ceb94dd92594e17cb613e0f2a505bde77b53e0f5ca47c6f47c",
+        "typ": "JWT"
+      },
+      "decoded_claims": {
+        "aud": "masterdb",
+        "exp": 1797244036,
+        "iat": 1797243976,
+        "iss": "https://sarathi.nonprod.invalid/authority",
+        "jti": "45c9dfb2-7d7e-45c7-8bc3-35517da64909",
+        "nbf": 1797243976,
+        "sarathi:chain_binding_hash": "7942d791915f52a3084e93745d37aaf77c88a7a4a6e6a2f63d404588bd652f20",
+        "sarathi:correlation_id": "nonprod-masterdb-sample-corr-0001",
+        "sarathi:decision_core_hash": "8e2691bd45fb2982018e0170a2c3d2cc1110ec15530e7199ccdc78ba36726ac0",
+        "sarathi:decision_hash": "335c8cc4df91707cf6fc3a120bea2f2cec499dbac56fde74e6690526ea85265e",
+        "sarathi:decision_id": "807d0825-5164-73e8-a4c6-e1ba9524529d",
+        "sarathi:enforcement_hash": "5d757dafc93fd127ed66b657a8b3f68621ac23268d0758481e648954cfcedfac",
+        "sarathi:evaluator_id": "bhiv.sample.masterdb_client.nonprod.v1",
+        "sarathi:execution_id": "nonprod-masterdb-sample-exec-0001",
+        "sarathi:legacy_issuer": "sarathi-enforcement-adapter",
+        "sarathi:policy_reference": "masterdb.read@v1",
+        "sarathi:response_hash": "a04c88c0afc488f8050370a6d0cb36bb5c99e5b30e991983c0830b8023c6ee7d",
+        "sarathi:schema_version": "sarathi.capability-jwt/v1.0",
+        "sarathi:trace_id": "nonprod-masterdb-sample-trace-0001",
+        "sarathi:verdict": "ALLOW",
+        "sub": "807d0825-5164-73e8-a4c6-e1ba9524529d"
+      },
+      "capability_token_audience": "masterdb"
+    },
+    "wrong_audience": {
+      "purpose": "the same caller's token for another service (aud workflow-executor)",
+      "expected_at_masterdb": "reject: aud is not masterdb",
+      "token": "eyJhbGciOiJFZERTQSIsImtpZCI6IjYxOWRjOGQxMTdmNWI2Y2ViOTRkZDkyNTk0ZTE3Y2I2MTNlMGYyYTUwNWJkZTc3YjUzZTBmNWNhNDdjNmY0N2MiLCJ0eXAiOiJKV1QifQ.eyJhdWQiOiJ3b3JrZmxvdy1leGVjdXRvciIsImV4cCI6MTc5NzI0NDAzNiwiaWF0IjoxNzk3MjQzOTc2LCJpc3MiOiJodHRwczovL3NhcmF0aGkubm9ucHJvZC5pbnZhbGlkL2F1dGhvcml0eSIsImp0aSI6ImUwN2JlYWYyLTcwNWMtNDc0Mi04NTUwLTIyZWY4MmJmYjQwOSIsIm5iZiI6MTc5NzI0Mzk3Niwic2FyYXRoaTpjaGFpbl9iaW5kaW5nX2hhc2giOiI2ZWFkNDMwOTE2OTNlMmE0NjAxYWQ0YjZmNTYxMDUzOTlmNmQ0YzNmNTk3YWRkNmIyYmExNzQ0MWE2NmZmOWE0Iiwic2FyYXRoaTpjb3JyZWxhdGlvbl9pZCI6Im5vbnByb2QtbWFzdGVyZGItc2FtcGxlLWNvcnItMDAwMiIsInNhcmF0aGk6ZGVjaXNpb25fY29yZV9oYXNoIjoiMWEzOTBiZmQ2Mjk0NmE1MWVmMTAzMGM5MWQxYTZlMTRhNzNmMTczMjRiZmRhYWM3NDFjM2YxZGRmZjZmMjQ0YSIsInNhcmF0aGk6ZGVjaXNpb25faGFzaCI6ImY5ZDkzNmIzMDIwNzY4NjViYTU2ODY4MDM3NTBkMDkxNDMwZjU4MzVhYTYzZGQ1ZDIwODQ5ODAwZTMyZDNhMzgiLCJzYXJhdGhpOmRlY2lzaW9uX2lkIjoiZTM3MzJlZTItYWRkNS03ZTRmLTVjNGItZjQyMDkwZjMwM2I0Iiwic2FyYXRoaTplbmZvcmNlbWVudF9oYXNoIjoiOTMxYjc3ZjZkODdiOTJiZWEwNDU2MjAxOGQ3ZDYzNTNhMGQ1MTkyNzk2YTQ2MDcxMGM1OGU2NWI2NTQ1MjIyMSIsInNhcmF0aGk6ZXZhbHVhdG9yX2lkIjoiYmhpdi5zYW1wbGUubWFzdGVyZGJfY2xpZW50Lm5vbnByb2QudjEiLCJzYXJhdGhpOmV4ZWN1dGlvbl9pZCI6Im5vbnByb2QtbWFzdGVyZGItc2FtcGxlLWV4ZWMtMDAwMiIsInNhcmF0aGk6bGVnYWN5X2lzc3VlciI6InNhcmF0aGktZW5mb3JjZW1lbnQtYWRhcHRlciIsInNhcmF0aGk6cG9saWN5X3JlZmVyZW5jZSI6Im1hc3RlcmRiLnJlYWRAdjEiLCJzYXJhdGhpOnJlc3BvbnNlX2hhc2giOiJjNzhiMWQyYmFiNGJlOTZiODM2NmMyY2FhZDRiZDZmMWRkNmM5ZDcxZWI3N2E2ZGNmN2MxM2YxNDBiZmQ2OGMyIiwic2FyYXRoaTpzY2hlbWFfdmVyc2lvbiI6InNhcmF0aGkuY2FwYWJpbGl0eS1qd3QvdjEuMCIsInNhcmF0aGk6dHJhY2VfaWQiOiJub25wcm9kLW1hc3RlcmRiLXNhbXBsZS10cmFjZS0wMDAyIiwic2FyYXRoaTp2ZXJkaWN0IjoiQUxMT1ciLCJzdWIiOiJlMzczMmVlMi1hZGQ1LTdlNGYtNWM0Yi1mNDIwOTBmMzAzYjQifQ.Cpoh0KItJP6HRh-vSTVcwgwSQscZ0hnpro-enAuMMKXuKjIIhOGyz16y4zyn_rFByBY3BXuZBxZfPhpJXH2TCQ",
+      "decoded_header": {
+        "alg": "EdDSA",
+        "kid": "619dc8d117f5b6ceb94dd92594e17cb613e0f2a505bde77b53e0f5ca47c6f47c",
+        "typ": "JWT"
+      },
+      "decoded_claims": {
+        "aud": "workflow-executor",
+        "exp": 1797244036,
+        "iat": 1797243976,
+        "iss": "https://sarathi.nonprod.invalid/authority",
+        "jti": "e07beaf2-705c-4742-8550-22ef82bfb409",
+        "nbf": 1797243976,
+        "sarathi:chain_binding_hash": "6ead43091693e2a4601ad4b6f56105399f6d4c3f597add6b2ba17441a66ff9a4",
+        "sarathi:correlation_id": "nonprod-masterdb-sample-corr-0002",
+        "sarathi:decision_core_hash": "1a390bfd62946a51ef1030c91d1a6e14a73f17324bfdaac741c3f1ddff6f244a",
+        "sarathi:decision_hash": "f9d936b302076865ba5686803750d091430f5835aa63dd5d20849800e32d3a38",
+        "sarathi:decision_id": "e3732ee2-add5-7e4f-5c4b-f42090f303b4",
+        "sarathi:enforcement_hash": "931b77f6d87b92bea04562018d7d6353a0d5192796a460710c58e65b65452221",
+        "sarathi:evaluator_id": "bhiv.sample.masterdb_client.nonprod.v1",
+        "sarathi:execution_id": "nonprod-masterdb-sample-exec-0002",
+        "sarathi:legacy_issuer": "sarathi-enforcement-adapter",
+        "sarathi:policy_reference": "masterdb.read@v1",
+        "sarathi:response_hash": "c78b1d2bab4be96b8366c2caad4bd6f1dd6c9d71eb77a6dcf7c13f140bfd68c2",
+        "sarathi:schema_version": "sarathi.capability-jwt/v1.0",
+        "sarathi:trace_id": "nonprod-masterdb-sample-trace-0002",
+        "sarathi:verdict": "ALLOW",
+        "sub": "e3732ee2-add5-7e4f-5c4b-f42090f303b4"
+      },
+      "capability_token_audience": "workflow-executor"
+    }
+  },
+  "verify_at_unix": 1797243981,
+  "verify_at_utc": "2026-12-14T10:26:21Z",
+  "what": "Non-production samples of Sarathi capability tokens for MasterDB (consumer contract v1.5). Minted by Sarathi's own POST /sarathi/enforce code path with a throwaway signing key that no longer exists. Not valid anywhere real."
+}

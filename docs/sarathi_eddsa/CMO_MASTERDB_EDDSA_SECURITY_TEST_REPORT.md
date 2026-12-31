@@ -17,7 +17,7 @@
 
 ### MasterDB (`bhiv-masterdb-eddsa`)
 - **Command:** `pytest tests/test_cmo_sarathi_eddsa_security.py tests/test_sarathi_eddsa_v15_security.py -v --tb=short`
-- **Result:** **14 passed in 5.47s** (including official Contract v1.5 signing vectors, key rotation, RFC 7638 thumbprints, algorithm confusion, RS256 coexistence, atomic replay store, and new CMO/Pravah tests):
+- **Result:** **17 passed in 5.81s** (including official Contract v1.5 signing vectors, official Sarathi-minted nonprod samples in `tests/fixtures/sarathi_nonprod/`, key rotation, RFC 7638 thumbprints, algorithm confusion, RS256 coexistence, atomic replay store, and new CMO/Pravah tests):
   - Verified `bhiv.cmo.agent.prod.v1` EdDSA workflow creation (`201`), `sarathi:evaluator_id` identity derivation, `CMO_AGENT` entitlement check (`403` when missing), `AUTH_ALLOWED_TENANTS_BHIV_CMO_AGENT_PROD_V1` cross-tenant rejection (`403`), malformed `X-Tenant-Id` (`422`), narrowly scoped `POST /pravah/events` (`201` with `masterdb.pravah.events.write@v1`, `403` with read policy), unconfirmed policies disabled by default (`401`), privileged role escalation rejected at registry validation, and concurrent 4-thread `jti` replay (`1`x`200`, `3`x`401`).
 
 ---

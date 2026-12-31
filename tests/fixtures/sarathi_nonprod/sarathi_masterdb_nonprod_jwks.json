@@ -1,0 +1,19 @@
+{
+  "issued_at": "2026-12-14T10:26:16Z",
+  "issuer": "https://sarathi.nonprod.invalid/authority",
+  "keys": [
+    {
+      "alg": "EdDSA",
+      "crv": "Ed25519",
+      "iat": 1797243976,
+      "kid": "619dc8d117f5b6ceb94dd92594e17cb613e0f2a505bde77b53e0f5ca47c6f47c",
+      "kty": "OKP",
+      "source": "current",
+      "use": "sig",
+      "x": "iwl2enov53bFAt2nanR7UoKgi-vvXeKf9nOuR80qmTU",
+      "x5t#S256": "332190cca6796b63e048854cba695770e8e941f960b3ad22c39af3f6664055c3"
+    }
+  ],
+  "registry_version": 1,
+  "schema_version": "sarathi.jwt-authority/v15.6"
+}

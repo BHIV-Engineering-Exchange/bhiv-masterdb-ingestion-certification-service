@@ -13,13 +13,13 @@
 
 ## 2. Verification Summary
 
-- **CMO (`feat/cmo-masterdb-sarathi-eddsa` @ `bc816667c87fd4048f63dcbee8db55e0b3688e8d`):**
-  - `287 passed, 0 failed` (`compileall` exit `0`, `git diff --check` clean).
-  - Outbound `SarathiTokenProvider` (`/sarathi/enforce`, `aud=masterdb`, fresh `jti` per request/retry), NF1/NF2/NF4 fixes, cross-audience blocking, and `/tantra/capabilities/...` paths implemented and verified.
-- **MasterDB (`feat/cmo-sarathi-eddsa-integration` @ `de2b4190d93c142682cfcd2045a45ff6f39a1f33`):**
-  - `1362 passed, 22 skipped, 2 pre-existing Windows-bash CI-governance test failures` on Windows (`compileall` exit `0`, `git diff --check` clean, `git status --short` empty).
+- **CMO (`feat/cmo-masterdb-sarathi-eddsa`):**
+  - `290 passed, 0 failed` (`compileall` exit `0`, `git diff --check` clean).
+  - Outbound `SarathiTokenProvider` (Contract v1.5 `/sarathi/enforce`, `aud=masterdb`, fresh `jti` per request/retry), NF1/NF2/NF4 fixes, cross-audience blocking, and `/tantra/capabilities/...` paths implemented and verified.
+- **MasterDB (`feat/cmo-sarathi-eddsa-integration`):**
+  - `1365 passed, 22 skipped, 2 pre-existing Windows-bash CI-governance test failures` on Windows (`compileall` exit `0`, `git diff --check` clean, `git status --short` empty).
   - Reproduced identically on clean `origin/main` (`1407b39`) on Windows; verified in Linux `python:3.11-slim` (`24 passed, 1 skipped, 0 failed`).
-  - `14/14` Sarathi v1.5 & CMO EdDSA security tests passed (including `2/2` official Contract v1.5 signing vectors).
+  - `17/17` Sarathi v1.5, official Sarathi-minted nonprod sample (`tests/fixtures/sarathi_nonprod/`), and CMO EdDSA security tests passed.
   - Route bindings, proposed CMO/Pravah policies (`confirmed: False`), `require_pravah_event_writer`, `CMO_AGENT` service entitlement, and strict tenant validation implemented and verified.
 - **Isolated Docker PG16 + Local Sarathi `/sarathi/enforce` E2E:** **6/6 PASS** (`SARATHI_EDDSA_PG16_E2E_PASSED`, `CLEANUP_CTR=0 CLEANUP_VOL=0 CLEANUP_NET=0`).
 
