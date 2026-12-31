@@ -1,57 +1,26 @@
-# CMO–MasterDB Sarathi Policy & Caller Proposal
+# CMO–MasterDB Sarathi Policy Proposal
 
-**Proposed Service Evaluator ID:** `bhiv.cmo.agent.prod.v1`  
-**Audience:** `masterdb`  
-**Issuer:** `https://sarathi.bhiv.internal/authority`  
-**Activation Status:** **UNCONFIRMED / DISABLED IN PRODUCTION (`confirmed: False`)** — requires MasterDB owner & Sarathi policy-owner confirmation before production activation.
+**Status:** All four proposed policies remain **`confirmed: False`** (disabled in production).  
+**Only Confirmed Policy:** `masterdb.read@v1` (operation `masterdb:read`).
 
 ---
 
-## 1. Proposed Policy Reference Matrix Entries (`auth/sarathi_registry.py`)
+## 1. Proposed Caller Entry (`bhiv.cmo.agent.prod.v1`)
 
-| Policy Reference | Operation | Proposed Scope | Write? | `confirmed` Flag | Bound MasterDB Routes |
-|---|---|---|---|---|---|
-| `masterdb.cmo.workflows.read@v1` | `cmo:workflows:read` | `masterdb:cmo:read` | `False` | `False` | `GET /cmo/workflows`, `GET /cmo/workflows/{request_id}` |
-| `masterdb.cmo.workflows.write@v1` | `cmo:workflows:write` | `masterdb:cmo:write` | `True` | `False` | `POST /cmo/workflows`, `PATCH /cmo/workflows/{request_id}` |
-| `masterdb.pravah.events.write@v1` | `pravah:events:write` | `masterdb:pravah:write` | `True` | `False` | `POST /pravah/events` (via `require_pravah_event_writer`, no admin/operator role) |
-| `masterdb.pravah.ledger.read@v1` | `pravah:ledger:read` | `masterdb:pravah:read` | `False` | `False` | `GET /pravah/ledger`, `GET /pravah/events/{event_id}`, `GET /pravah/state/{entity_id}` |
-| `masterdb.capabilities.read@v1` *(existing)* | `capabilities:read` | `masterdb:capabilities:read` | `False` | `False` | `GET /tantra/capabilities/{id}`, `GET /tantra/capabilities/{id}/contract` |
-| `masterdb.tantra.access.request@v1` *(existing)* | `tantra:access:request` | `masterdb:capabilities:read` | `True` | `False` | `POST /tantra/access/request` |
-| `masterdb.tantra.retrieve@v1` *(existing)* | `tantra:retrieve` | `masterdb:capabilities:read` | `False` | `False` | `POST /tantra/capabilities/{id}/retrieve` |
+| Policy Reference | Operation | Status | Bound Routes / Usage |
+|---|---|---|---|
+| `masterdb.read@v1` | `masterdb:read` | **CONFIRMED (`True`)** | `GET /tantra/capabilities/{id}`, `GET /tantra/capabilities/{id}/contract` |
+| `masterdb.cmo.workflows.read@v1` | `cmo:workflows:read` | **PROPOSED (`confirmed: False`)** | `GET /cmo/workflows`, `GET /cmo/workflows/{request_id}` |
+| `masterdb.cmo.workflows.write@v1` | `cmo:workflows:write` | **PROPOSED (`confirmed: False`)** | `POST /cmo/workflows`, `PATCH /cmo/workflows/{request_id}` |
+| `masterdb.pravah.events.write@v1` | `pravah:events:write` | **PROPOSED (`confirmed: False`)** | `POST /pravah/events` |
+| `masterdb.pravah.ledger.read@v1` | `pravah:ledger:read` | **PROPOSED (`confirmed: False`)** | `GET /pravah/ledger`, `GET /pravah/events/{id}`, `GET /pravah/state/{id}` |
 
 ---
 
-## 2. Proposed Caller Registry Entry (`AUTH_SARATHI_CALLERS_JSON`)
+## 2. Production Disable & Override Behavior
 
-```json
-{
-  "bhiv.cmo.agent.prod.v1": {
-    "evaluator_id": "bhiv.cmo.agent.prod.v1",
-    "enabled": true,
-    "roles": ["ecosystem-reader"],
-    "scopes": ["masterdb:capabilities:read", "masterdb:cmo:read", "masterdb:cmo:write", "masterdb:pravah:write"],
-    "entitlements": ["CMO_AGENT", "TANTRA"],
-    "allowed_policies": [
-      "masterdb.cmo.workflows.read@v1",
-      "masterdb.cmo.workflows.write@v1",
-      "masterdb.pravah.events.write@v1",
-      "masterdb.pravah.ledger.read@v1",
-      "masterdb.capabilities.read@v1",
-      "masterdb.tantra.access.request@v1",
-      "masterdb.tantra.retrieve@v1"
-    ],
-    "allowed_operations": [
-      "cmo:workflows:read",
-      "cmo:workflows:write",
-      "pravah:events:write",
-      "pravah:ledger:read",
-      "capabilities:read",
-      "tantra:access:request",
-      "tantra:retrieve"
-    ]
-  }
-}
-```
-
-- **Least-Privilege Guarantee:** `roles` contains only `ecosystem-reader` (zero `admin`, `operator`, or `masterdb_admin` roles).
-- **Tenant Mapping:** `AUTH_ALLOWED_TENANTS_BHIV_CMO_AGENT_PROD_V1=<approved-tenant-list>`.
+- `SarathiCallerRegistry.from_env()` (`auth/sarathi_registry.py`) ignores `AUTH_SARATHI_ALLOW_UNCONFIRMED_POLICIES=true` whenever `ENVIRONMENT=production` (verified by `test_a5_production_from_env_ignores_allow_unconfirmed_and_accepts_masterdb_read`).
+- In **non-production** environments, setting `AUTH_SARATHI_ALLOW_UNCONFIRMED_POLICIES=true` enables all **13** unconfirmed policies in `POLICY_OPERATION_MAP`, not only the four listed above.
+- **Pravah Event Write (`masterdb.pravah.events.write@v1`):** `api/pravah.py` enforces fail-closed per-caller `allowed_topics` and `allowed_entity_types` (`403` when unconfigured or outside allowlist), and binds `event.producer` to `identity.actor`.
+- **Pravah Ledger Read (`masterdb.pravah.ledger.read@v1`):** Routes currently remain unauthenticated for backward compatibility pending Kavy's explicit authorization decision; policy remains `confirmed: False`.
+- **CMO Workflows Read/Write:** Enforces single authoritative `AUTH_ENTITLED_APPS_<EVALUATOR_ID>=CMO_AGENT`, explicit `AUTH_ALLOWED_TENANTS_<EVALUATOR_ID>` for service identities (`403` if unset), `^[A-Za-z0-9._:/-]{1,128}$` `request_id` validation, `Idempotency-Key`, `If-Match` OCC, and case-insensitive single-use `sub` replay protection.

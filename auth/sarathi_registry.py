@@ -61,6 +61,8 @@ class SarathiCallerPolicy(BaseModel):
     entitlements: List[str] = Field(default_factory=list)
     allowed_policies: List[str] = Field(default_factory=list)
     allowed_operations: List[str] = Field(default_factory=list)
+    allowed_topics: List[str] = Field(default_factory=list)
+    allowed_entity_types: List[str] = Field(default_factory=list)
 
 
 class SarathiCallerRegistry:

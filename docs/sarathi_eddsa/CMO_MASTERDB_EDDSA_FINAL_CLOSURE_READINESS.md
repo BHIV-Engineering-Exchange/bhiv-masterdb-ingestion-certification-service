@@ -1,35 +1,27 @@
 # CMO–MasterDB Sarathi EdDSA Final Closure Readiness
 
-**Date (UTC):** 2026-12-30
+**Status:** `REVIEW ONLY — DO NOT MERGE OR DEPLOY`
 
 ---
 
-## 1. Overall Status
+## 1. Review & Verification Summary
 
-- **Local Implementation & Isolated PG16 + Sarathi EdDSA E2E:** **COMPLETE (PASS)**
-- **Production Rollout / Live Sarathi E2E:** **BLOCKED** on external approvals, GitHub environment reviewer safeguard, and production configuration deployment.
-
----
-
-## 2. Verification Summary
-
-- **CMO (`feat/cmo-masterdb-sarathi-eddsa`):**
-  - `290 passed, 0 failed` (`compileall` exit `0`, `git diff --check` clean).
-  - Outbound `SarathiTokenProvider` (Contract v1.5 `/sarathi/enforce`, `aud=masterdb`, fresh `jti` per request/retry), NF1/NF2/NF4 fixes, cross-audience blocking, and `/tantra/capabilities/...` paths implemented and verified.
-- **MasterDB (`feat/cmo-sarathi-eddsa-integration`):**
-  - `1365 passed, 22 skipped, 2 pre-existing Windows-bash CI-governance test failures` on Windows (`compileall` exit `0`, `git diff --check` clean, `git status --short` empty).
-  - Reproduced identically on clean `origin/main` (`1407b39`) on Windows; verified in Linux `python:3.11-slim` (`24 passed, 1 skipped, 0 failed`).
-  - `17/17` Sarathi v1.5, official Sarathi-minted nonprod sample (`tests/fixtures/sarathi_nonprod/`), and CMO EdDSA security tests passed.
-  - Route bindings, proposed CMO/Pravah policies (`confirmed: False`), `require_pravah_event_writer`, `CMO_AGENT` service entitlement, and strict tenant validation implemented and verified.
-- **Isolated Docker PG16 + Local Sarathi `/sarathi/enforce` E2E:** **6/6 PASS** (`SARATHI_EDDSA_PG16_E2E_PASSED`, `CLEANUP_CTR=0 CLEANUP_VOL=0 CLEANUP_NET=0`).
+- **CMO PR #8 (`feat/cmo-masterdb-sarathi-eddsa`):** Implements per-request Sarathi EdDSA v1.5 token acquisition, `masterdb.read@v1` capability reads, `input_hash` method/path/body binding, and single-pass `POST /api/v1/masterdb/validate-records` authentication.
+- **MasterDB PR #35 (`feat/cmo-sarathi-eddsa-integration`):** Implements Sarathi EdDSA v1.5 verification, single `AUTH_ENTITLED_APPS_<ID>` entitlement enforcement, `request_id` validation, Pravah topic/entity-type restrictions, and production policy/issuer/key isolation.
+- **Local PG16 E2E Note:** Previous isolated Docker PG16 E2E (`6/6 PASS`) ran against a **local stand-in for Sarathi**; its harness is not committed in either repository and is out of scope for live Sarathi compatibility review.
 
 ---
 
-## 3. Remaining External Blockers & Owners
+## 2. Ordered Production Cutover Dependencies & Merge Blockers
 
-| # | Blocker | Responsible Owner |
-|---|---|---|
-| 1 | Confirm & enable proposed policies (`masterdb.cmo.workflows.read@v1`, `masterdb.cmo.workflows.write@v1`, `masterdb.pravah.events.write@v1`, `masterdb.pravah.ledger.read@v1`) | MasterDB Owner (Kavy) & Sarathi Policy Owner (Hemanth) |
-| 2 | Register `bhiv.cmo.agent.prod.v1` in Sarathi with Ed25519 keys, deliver pinned public `kid -> x`, and provision `AUTH_SARATHI_CALLERS_JSON` + `AUTH_ALLOWED_TENANTS_BHIV_CMO_AGENT_PROD_V1` | Hemanth (Sarathi) & Kavy (MasterDB) |
-| 3 | Configure GitHub `production` environment `required_reviewers` on MasterDB before merging PR (since `cicd.yml` `deploy` runs on `push` to `main`) | Repo Admin / Infra Owner |
-| 4 | Deploy `MASTERDB_URL=https://kosha.blackholeinfiverse.com`, `MASTERDB_ALLOW_LOCAL_FALLBACK=false`, and `SARATHI_ENFORCE_URL` / `SARATHI_EVALUATOR_ID` / credentials on live CMO (`cmo.blackholeinfiverse.com/ready` currently `HTTP 503`) | Infra / Deployment Owner (Alay) |
+CMO PR #8 **must not be merged** while its required production caller, write/retrieval policies, MasterDB PR #35 deployment, and `SARATHI_*` configuration are unavailable (otherwise every `save_record` / `record_decision` raises `MasterDBPersistenceError`).
+
+1. **Hemanth's Section A Code-Level Sign-Off** on PR #8 and PR #35.
+2. **Kavy's Architectural Review & Deployment Safeguards:** Configure `production` environment `required_reviewers`, `prevent_self_review: true`, `can_admins_bypass: false`, and `protected_branches: true` in both repos; merge CMO Safeguard PR #9 before PR #8.
+3. **Step 1 Caller Registration — Time-Limited Read-Only Verification Caller (First):**
+   - Separate verification caller with its own keys, `aud=masterdb`, `masterdb.read@v1` only, and an explicit end date (read-only check only; production CMO must not run on it).
+4. **Step 2 Caller Registration — Separate Production Caller (Later):**
+   - Separate approval, own keys, proof of possession, and **direct authenticated 64-hex comparison** of both public keys and the API-key SHA-256 between the key owner and Hemanth before deployment.
+   - Sarathi's token key (`kid: 34c9360e7c217c451550d82a78a2321fbe219e4e8ca7abedbabd64428ec4b164`, `x: -n20blueFa_FLURCtxozlATby0PqafpgQy7b4cR-V8I`) was already delivered and does not change at registration.
+5. **Policy Confirmation & MasterDB/CMO Cutover:**
+   - MasterDB confirms `masterdb.cmo.workflows.read@v1`, `masterdb.cmo.workflows.write@v1`, `masterdb.pravah.events.write@v1`, `masterdb.tantra.access.request@v1`, and `masterdb.tantra.retrieve@v1` (and Kavy decides on `masterdb.pravah.ledger.read@v1` route auth); deploy MasterDB PR #35 with `AUTH_SARATHI_PINNED_KEYS`, shared PostgreSQL replay store, `AUTH_ENTITLED_APPS_<ID>=CMO_AGENT`, and explicit `AUTH_ALLOWED_TENANTS_<ID>`, then configure `ENVIRONMENT=production` and `SARATHI_*` on CMO.

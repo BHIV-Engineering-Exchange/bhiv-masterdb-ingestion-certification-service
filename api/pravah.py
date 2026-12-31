@@ -76,6 +76,22 @@ async def ingest_event(
     state machine transition with strict concurrency control.
     """
     event.producer = identity.actor
+    if identity.is_service_identity:
+        if not identity.allowed_topics or not identity.allowed_entity_types:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="DENY:PRAVAH_SCOPE_NOT_CONFIGURED: Service caller lacks explicit allowed_topics/allowed_entity_types.",
+            )
+        if event.topic not in identity.allowed_topics:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"DENY:PRAVAH_TOPIC_FORBIDDEN: Topic '{event.topic}' is not allowed for caller.",
+            )
+        if event.entity_type not in identity.allowed_entity_types:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"DENY:PRAVAH_ENTITY_TYPE_FORBIDDEN: Entity type '{event.entity_type}' is not allowed for caller.",
+            )
     pipeline = _get_pipeline(request)
     try:
         entry, state = await pipeline.process_event(event)

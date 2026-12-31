@@ -48,8 +48,6 @@ def _authorize_cmo_principal(identity: AuthIdentity) -> None:
     entitled_cmo = bool(
         registry and registry._is_actor_entitled_to_application(identity.actor, identity.roles, "CMO_AGENT")
     )
-    if not entitled_cmo and identity.is_service_identity:
-        entitled_cmo = "cmo_agent" in {e.strip().lower() for e in (identity.entitlements or []) if e}
     if not entitled_cmo:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -58,6 +56,17 @@ def _authorize_cmo_principal(identity: AuthIdentity) -> None:
 
 
 _SAFE_TENANT_RE = re.compile(r"^[A-Za-z0-9._:/-]{1,128}$")
+_SAFE_REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9._:/-]{1,128}$")
+
+
+def _validate_request_id(request_id: str) -> str:
+    rid = (request_id or "").strip()
+    if not _SAFE_REQUEST_ID_RE.fullmatch(rid):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Invalid request_id: must match ^[A-Za-z0-9._:/-]{1,128}$.",
+        )
+    return rid
 
 
 def _resolve_tenant_id(identity: AuthIdentity, requested_tenant: Optional[str]) -> str:
@@ -67,6 +76,11 @@ def _resolve_tenant_id(identity: AuthIdentity, requested_tenant: Optional[str]) 
     default_tenant = f"tenant:{identity.actor.strip().lower()}"
     if allowed_env:
         allowed = [t.strip() for t in allowed_env.split(",") if t.strip()]
+    elif identity.is_service_identity:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Service identity '{identity.actor}' lacks explicit AUTH_ALLOWED_TENANTS_{actor_clean} configuration.",
+        )
     else:
         allowed = [default_tenant]
 
@@ -113,6 +127,7 @@ def create_cmo_workflow(
     identity: AuthIdentity = Depends(get_identity),
 ) -> WorkflowRecordEnvelope:
     _authorize_cmo_principal(identity)
+    _validate_request_id(payload.record.request_id)
     tenant_id = _resolve_tenant_id(identity, x_tenant_id)
     if not idempotency_key or not idempotency_key.strip():
         raise HTTPException(status_code=422, detail="Idempotency-Key header is required.")
@@ -170,6 +185,7 @@ def get_cmo_workflow(
     identity: AuthIdentity = Depends(get_identity),
 ) -> WorkflowRecordEnvelope:
     _authorize_cmo_principal(identity)
+    request_id = _validate_request_id(request_id)
     tenant_id = _resolve_tenant_id(identity, x_tenant_id)
     svc = _get_cmo_service(request)
     try:
@@ -193,6 +209,7 @@ def update_cmo_workflow(
     identity: AuthIdentity = Depends(get_identity),
 ) -> WorkflowRecordEnvelope:
     _authorize_cmo_principal(identity)
+    request_id = _validate_request_id(request_id)
     tenant_id = _resolve_tenant_id(identity, x_tenant_id)
     expected_version = _parse_if_match(if_match)
     if not idempotency_key or not idempotency_key.strip():

@@ -1,41 +1,45 @@
-# CMO–MasterDB Sarathi EdDSA Security Test & Isolated PG16 E2E Report
-
-**Date (UTC):** 2026-12-30  
-**Scope:** Focused security tests and isolated PostgreSQL 16 Docker E2E with a local contract-compatible Sarathi `/sarathi/enforce` test authority.
+# CMO–MasterDB Sarathi EdDSA Security Test Report
 
 ---
 
-## 1. Focused Security Test Results
+## 1. CMO Security & Contract v1.5 Suite (`11 passed in 8.46s`)
 
-### CMO (`bhiv-cmo-eddsa`)
-- **Command:** `pytest tests/security/test_sarathi_outbound_eddsa_security.py -v --tb=short`
-- **Result:** **4 passed in 1.06s**
-  - `test_sarathi_token_provider_validates_contract_and_fails_closed`: Verified `iss=https://sarathi.bhiv.internal/authority`, `aud=masterdb`, `nbf == iat`, `exp - iat <= 60`, `verdict=ALLOW`, rejection of wrong `aud`/`iss`/TTL/`nbf`/`DENY`, and fail-closed on unreachable Sarathi.
-  - `test_fresh_jti_per_retry_and_no_cross_audience_forwarding`: Verified retry acquires a fresh `jti` (`seen_jtis[0] != seen_jtis[1]`) while preserving `Idempotency-Key`, and incoming `aud=cmo` tokens are never forwarded.
-  - `test_non_prod_cross_audience_forwarding_blocked`: Verified `aud=cmo` tokens are blocked even in non-production.
-  - `test_nf2_validate_records_and_replay_reject_read_policy_and_nf4_finalized_immutable`: Verified `POST /masterdb/validate-records` (`emit_pravah_event=true`) and `POST /proposals/{id}/replay` reject `cmo.intelligence.read@v1` (`HTTP 403`), and `POST /proposals/evaluate` / `RecordStore.save_record` reject overwriting `APPROVED`/`REJECTED` records (`HTTP 409` / `ValueError`).
+Command:
+```text
+python -m pytest tests/security/test_sarathi_outbound_eddsa_security.py -v --tb=short
+```
+Exit Code: `0`
 
-### MasterDB (`bhiv-masterdb-eddsa`)
-- **Command:** `pytest tests/test_cmo_sarathi_eddsa_security.py tests/test_sarathi_eddsa_v15_security.py -v --tb=short`
-- **Result:** **17 passed in 5.81s** (including official Contract v1.5 signing vectors, official Sarathi-minted nonprod samples in `tests/fixtures/sarathi_nonprod/`, key rotation, RFC 7638 thumbprints, algorithm confusion, RS256 coexistence, atomic replay store, and new CMO/Pravah tests):
-  - Verified `bhiv.cmo.agent.prod.v1` EdDSA workflow creation (`201`), `sarathi:evaluator_id` identity derivation, `CMO_AGENT` entitlement check (`403` when missing), `AUTH_ALLOWED_TENANTS_BHIV_CMO_AGENT_PROD_V1` cross-tenant rejection (`403`), malformed `X-Tenant-Id` (`422`), narrowly scoped `POST /pravah/events` (`201` with `masterdb.pravah.events.write@v1`, `403` with read policy), unconfirmed policies disabled by default (`401`), privileged role escalation rejected at registry validation, and concurrent 4-thread `jti` replay (`1`x`200`, `3`x`401`).
+```text
+tests/security/test_sarathi_outbound_eddsa_security.py::test_sarathi_token_provider_validates_contract_and_fails_closed PASSED [  9%]
+tests/security/test_sarathi_outbound_eddsa_security.py::test_fresh_jti_per_retry_and_no_cross_audience_forwarding PASSED [ 18%]
+tests/security/test_sarathi_outbound_eddsa_security.py::test_non_prod_cross_audience_forwarding_blocked PASSED [ 27%]
+tests/security/test_sarathi_outbound_eddsa_security.py::test_nf2_validate_records_and_replay_reject_read_policy_and_nf4_finalized_immutable PASSED [ 36%]
+tests/security/test_sarathi_outbound_eddsa_security.py::test_contract_v15_11_field_decision_and_signed_request_headers PASSED [ 45%]
+tests/security/test_sarathi_outbound_eddsa_security.py::test_multi_request_token_acquisition_for_capability_and_intelligence PASSED [ 54%]
+tests/security/test_sarathi_outbound_eddsa_security.py::test_trace_id_validation_and_prod_pinned_key_isolation PASSED [ 63%]
+tests/security/test_sarathi_outbound_eddsa_security.py::test_a2_official_signing_vectors_through_cmo_helpers PASSED [ 72%]
+tests/security/test_sarathi_outbound_eddsa_security.py::test_a3_real_outbound_http_path_with_mock_transport PASSED [ 81%]
+tests/security/test_sarathi_outbound_eddsa_security.py::test_a4_validate_records_single_auth_with_eddsa_and_replay_protection PASSED [ 90%]
+tests/security/test_sarathi_outbound_eddsa_security.py::test_section_c_missing_credentials_and_prod_https_config PASSED [100%]
+============================= 11 passed in 8.46s ==============================
+```
 
 ---
 
-## 2. Isolated PostgreSQL 16 + Local Sarathi EdDSA E2E Results
+## 2. MasterDB Security, Official Sample & Policy Readiness Suite (`20 passed in 12.72s`)
 
-Executed via `run_sarathi_eddsa_pg16_e2e.py` against `postgres:16-alpine` (`127.0.0.1:55440`), local Sarathi `/sarathi/enforce` (`127.0.0.1:18090`, RFC 7638 `kid`), local MasterDB (`127.0.0.1:18088`), and local CMO (`127.0.0.1:18089`):
+Command:
+```text
+python -m pytest tests/test_cmo_sarathi_eddsa_security.py tests/test_sarathi_eddsa_v15_security.py -v --tb=short --show-capture=no
+```
+Exit Code: `0`
 
-| # | Verification Step | Result |
-|---|---|---|
-| 1 | `POST /api/v1/proposals/evaluate` (CMO → Sarathi `/sarathi/enforce` → MasterDB EdDSA → PG16) | **PASS** (`HTTP 200`, `REQ-EDDSA-FFB1C180`) |
-| 2 | `POST /api/v1/proposals/{id}/approve` (Human RS256 reviewer + CMO → Sarathi EdDSA → MasterDB) | **PASS** (`HTTP 200`, `status=APPROVED`) |
-| 3 | Direct PG16 SQL verification (`cmo.cmo_workflows`, `cmo.cmo_workflow_audit`, `sarathi_consumed_tokens`) | **PASS** (`('tenant-cmo-eddsa-01', 'APPROVED', 2)`, `audit=2`, `consumed_jtis=8`) |
-| 4 | NF4: `POST /api/v1/proposals/evaluate` on finalized `APPROVED` `proposal_id` | **PASS** (`HTTP 409`) |
-| 5 | Replay consumed Sarathi EdDSA `jti` directly against MasterDB | **PASS** (`HTTP 401`) |
-| 6 | Stop local Sarathi `/sarathi/enforce` → CMO outbound MasterDB capability call | **PASS** (`SARATHI_AUTH_FAILED`, fail-closed) |
+- **Official Sarathi-Minted Non-Prod Samples:** Verified by `test_hemanth_official_sarathi_minted_samples_against_masterdb_auth_service` (`tests/test_cmo_sarathi_eddsa_security.py`) using MasterDB's actual `AuthService.decode_token` at `verify_at_unix=1797243981` (accepts entitled caller, rejects replay, unknown caller, `workflow-executor` audience, and real-time `expired` samples).
+- **Self-Minted Non-Prod Test:** `test_self_minted_nonprod_sample_jwt_and_jwks` (`tests/test_sarathi_eddsa_v15_security.py`) is distinct from Hemanth's official Sarathi-minted fixtures.
+- **Production Policy Gate (`A5`):** `test_a5_production_from_env_ignores_allow_unconfirmed_and_accepts_masterdb_read` verifies `ENVIRONMENT=production` ignores `AUTH_SARATHI_ALLOW_UNCONFIRMED_POLICIES=true` for all four proposed policies while accepting `masterdb.read@v1`.
+- **Section B & C Coverage:** `test_section_b_http_repeated_sub_case_insensitive_and_request_id_and_pravah_scope` and `test_section_c_masterdb_hardening_checks` verify case-insensitive `sub` replay on `POST`/`PATCH /cmo/workflows` and `POST /pravah/events`, `request_id` validation, Pravah topic/entity-type fail-closed checks, explicit `AUTH_ALLOWED_TENANTS_<ID>`, `sarathi:execution_id` limits, missing `exp`/`nbf`/`iat`, premature `nbf`, and production rejection of non-prod issuers/throwaway kids.
 
-**Cleanup Evidence:** `CLEANUP_CTR=0 CLEANUP_VOL=0 CLEANUP_NET=0` (temporary container, volume, and network removed; ephemeral keys discarded).  
-**Official Contract v1.5 Vector Verification:** `pytest tests/test_sarathi_eddsa_v15_security.py -k "official_nonprod" -v` → **2 passed in 0.80s** (`test_official_nonprod_sample_jwt_and_jwks`, `test_official_nonprod_decision_and_signed_request_vectors`).  
-**NF1 / Human RS256 Production Note:** In `AUTH_TANTRA_EDDSA_ONLY=true` production mode, CMO `security.py:527` rejects RS256 tokens (`alg != "EdDSA"`). The E2E harness set `AUTH_TANTRA_EDDSA_ONLY=false` + `AUTH_STRICT_RS256=true` to test a human `reviewer` RS256 `/approve` alongside machine Sarathi EdDSA, which does **not** weaken production `AUTH_TANTRA_EDDSA_ONLY=true` NF1 enforcement.  
-**Scope Note:** Local Sarathi `/sarathi/enforce` test authority used temporary test keys; hosted Sarathi integration remains pending production key/caller provisioning.
+```text
+======================= 20 passed, 3 warnings in 12.72s =======================
+```

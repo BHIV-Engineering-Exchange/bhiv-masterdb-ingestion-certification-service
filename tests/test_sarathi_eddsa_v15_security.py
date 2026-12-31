@@ -132,7 +132,7 @@ def test_pinned_key_rotation_and_rfc7638_thumbprint():
         parse_pinned_ed25519_keys(json.dumps({"not-hex": x1}))
 
 
-def test_official_nonprod_sample_jwt_and_jwks(tmp_path):
+def test_self_minted_nonprod_sample_jwt_and_jwks(tmp_path):
     assert compute_rfc7638_ed25519_thumbprint(SAMPLE_X) == SAMPLE_KID
     priv, _, _ = _new_ed25519_keypair()
     callers = {

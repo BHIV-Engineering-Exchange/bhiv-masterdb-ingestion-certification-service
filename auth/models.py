@@ -82,6 +82,8 @@ class AuthIdentity(BaseModel):
     policy_reference: Optional[str] = None
     trace_id: Optional[str] = None
     execution_id: Optional[str] = None
+    allowed_topics: List[str] = Field(default_factory=list)
+    allowed_entity_types: List[str] = Field(default_factory=list)
 
     def has_scope(self, required_scope: str) -> bool:
         """Check if identity possesses the required scope or admin privilege."""

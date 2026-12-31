@@ -85,6 +85,8 @@ def _setup_client(tmp_path, monkeypatch, *, allow_unconfirmed: bool = True):
                 "masterdb.pravah.ledger.read@v1",
             ],
             allowed_operations=["cmo:workflows:read", "cmo:workflows:write", "pravah:events:write", "pravah:ledger:read"],
+            allowed_topics=["cmo.workflow", "cmo_workflow"],
+            allowed_entity_types=["dataset"],
         ),
         "bhiv.unentitled.caller.v1": SarathiCallerPolicy(
             evaluator_id="bhiv.unentitled.caller.v1",
@@ -97,6 +99,7 @@ def _setup_client(tmp_path, monkeypatch, *, allow_unconfirmed: bool = True):
         ),
     }
     monkeypatch.setenv("AUTH_SARATHI_ENABLED", "true")
+    monkeypatch.setenv("AUTH_ENTITLED_APPS_BHIV_CMO_AGENT_PROD_V1", "CMO_AGENT")
     auth_svc = AuthService(
         secret_key="test-local-secret-only-not-prod-0123456789",
         sarathi_pinned_keys=json.dumps({kid: pub_x}),
@@ -266,10 +269,15 @@ def test_auth_entitled_apps_env_enforced_when_registry_entitlements_empty(tmp_pa
     monkeypatch.setattr(main, "auth_service", auth_svc)
     monkeypatch.setattr(main.app.state, "cmo_service", cmo_svc)
     monkeypatch.delenv("AUTH_ENTITLED_APPS_BHIV_CMO_AGENT_PROD_V1", raising=False)
+    monkeypatch.setenv("AUTH_ALLOWED_TENANTS_BHIV_CMO_AGENT_PROD_V1", "tenant-cmo-prod-01")
     client = TestClient(main.app)
 
     tok1 = _mint(priv, kid, policy_reference="masterdb.cmo.workflows.read@v1")
     assert client.get("/cmo/workflows", headers={"Authorization": f"Bearer {tok1}"}).status_code == 403
+
+    monkeypatch.setenv("AUTH_ENTITLED_APPS_BHIV_CMO_AGENT_PROD_V1", "OTHER_APP")
+    tok_wrong = _mint(priv, kid, policy_reference="masterdb.cmo.workflows.read@v1")
+    assert client.get("/cmo/workflows", headers={"Authorization": f"Bearer {tok_wrong}"}).status_code == 403
 
     monkeypatch.setenv("AUTH_ENTITLED_APPS_BHIV_CMO_AGENT_PROD_V1", "CMO_AGENT")
     tok2 = _mint(priv, kid, policy_reference="masterdb.cmo.workflows.read@v1")
@@ -362,7 +370,131 @@ def test_hemanth_official_sarathi_minted_samples_against_masterdb_auth_service(t
     with pytest.raises(AuthTokenError, match="(?i)audience"):
         auth_svc.decode_token(samples["tokens"]["wrong_audience"]["token"], now=verify_at)
 
-    # 5. Expired samples at actual current time (now=None): REJECT
-    for key_name in ("valid", "unknown_caller", "wrong_audience"):
+    # 5. Expired samples at actual current time (now=None): REJECT with expired reason for valid caller
+    with pytest.raises(AuthTokenError, match="(?i)expired"):
+        auth_svc.decode_token(samples["tokens"]["valid"]["token"], now=None)
+    for key_name in ("unknown_caller", "wrong_audience"):
         with pytest.raises(AuthTokenError):
             auth_svc.decode_token(samples["tokens"][key_name]["token"], now=None)
+
+
+def test_a5_production_from_env_ignores_allow_unconfirmed_and_accepts_masterdb_read(monkeypatch):
+    monkeypatch.setenv("ENVIRONMENT", "production")
+    monkeypatch.setenv("AUTH_SARATHI_ALLOW_UNCONFIRMED_POLICIES", "true")
+    monkeypatch.setenv(
+        "AUTH_SARATHI_CALLERS_JSON",
+        json.dumps({
+            "bhiv.cmo.agent.prod.v1": {
+                "enabled": True,
+                "roles": ["ecosystem-reader"],
+                "scopes": ["masterdb:capabilities:read", "masterdb:cmo:read", "masterdb:cmo:write", "masterdb:pravah:write"],
+                "allowed_policies": [
+                    "masterdb.read@v1",
+                    "masterdb.cmo.workflows.read@v1",
+                    "masterdb.cmo.workflows.write@v1",
+                    "masterdb.pravah.events.write@v1",
+                    "masterdb.pravah.ledger.read@v1",
+                ],
+                "allowed_operations": ["masterdb:read", "cmo:workflows:read", "cmo:workflows:write", "pravah:events:write", "pravah:ledger:read"],
+            }
+        }),
+    )
+    reg = SarathiCallerRegistry.from_env()
+    assert reg.authorize_caller(evaluator_id="bhiv.cmo.agent.prod.v1", policy_reference="masterdb.read@v1").evaluator_id == "bhiv.cmo.agent.prod.v1"
+    for unconfirmed in (
+        "masterdb.cmo.workflows.read@v1",
+        "masterdb.cmo.workflows.write@v1",
+        "masterdb.pravah.events.write@v1",
+        "masterdb.pravah.ledger.read@v1",
+    ):
+        with pytest.raises(SarathiAuthorizationError, match="unconfirmed"):
+            reg.authorize_caller(evaluator_id="bhiv.cmo.agent.prod.v1", policy_reference=unconfirmed)
+
+
+def test_section_b_http_repeated_sub_case_insensitive_and_request_id_and_pravah_scope(tmp_path, monkeypatch):
+    client, priv, kid, auth_svc = _setup_client(tmp_path, monkeypatch, allow_unconfirmed=True)
+    now_iso = "2026-12-31T08:00:00+00:00"
+
+    # 1. Repeated sub (different letter case, distinct jti) on POST /cmo/workflows -> 401 DENY:REPLAY, first jti consumed
+    jti_1 = f"jti-w1-{uuid.uuid4().hex}"
+    jti_2 = f"jti-w2-{uuid.uuid4().hex}"
+    tok_1 = _mint(priv, kid, policy_reference="masterdb.cmo.workflows.write@v1", sub="Sub-Case-Write-1", jti=jti_1)
+    tok_2 = _mint(priv, kid, policy_reference="masterdb.cmo.workflows.write@v1", sub="sub-case-write-1", jti=jti_2)
+    payload = {
+        "record": {
+            "request_id": "REQ-SECB-01",
+            "trace_id": "TRC-SECB-01",
+            "status": "AWAITING_APPROVAL",
+            "request": {"request_id": "REQ-SECB-01", "title": "SecB", "proposal_text": "Test", "department": "Marketing", "created_at": now_iso},
+            "created_at": now_iso,
+            "updated_at": now_iso,
+        }
+    }
+    r_ok = client.post("/cmo/workflows", headers={"Authorization": f"Bearer {tok_1}", "Idempotency-Key": "idem-secb-1", "X-Tenant-Id": "tenant-cmo-prod-01"}, json=payload)
+    assert r_ok.status_code == 201
+    r_dup_sub = client.post("/cmo/workflows", headers={"Authorization": f"Bearer {tok_2}", "Idempotency-Key": "idem-secb-2", "X-Tenant-Id": "tenant-cmo-prod-01"}, json={**payload, "record": {**payload["record"], "request_id": "REQ-SECB-02"}})
+    assert r_dup_sub.status_code == 401
+    assert "DENY:REPLAY" in r_dup_sub.text
+    # First jti remains consumed
+    assert client.post("/cmo/workflows", headers={"Authorization": f"Bearer {tok_1}", "Idempotency-Key": "idem-secb-3", "X-Tenant-Id": "tenant-cmo-prod-01"}, json=payload).status_code == 401
+
+    # 2. Repeated sub on PATCH /cmo/workflows/{id} -> 401 DENY:REPLAY
+    p_tok1 = _mint(priv, kid, policy_reference="masterdb.cmo.workflows.write@v1", sub="Sub-Patch-1")
+    p_tok2 = _mint(priv, kid, policy_reference="masterdb.cmo.workflows.write@v1", sub="sub-patch-1")
+    assert client.patch("/cmo/workflows/REQ-SECB-01", headers={"Authorization": f"Bearer {p_tok1}", "If-Match": '"1"', "Idempotency-Key": "idem-p-1", "X-Tenant-Id": "tenant-cmo-prod-01"}, json={"status": "APPROVED", "approval": {"request_id": "REQ-SECB-01", "decision": "APPROVED", "reviewer": "tester", "decision_notes": "ok", "decided_at": now_iso}, "updated_at": now_iso}).status_code == 200
+    r_p_dup = client.patch("/cmo/workflows/REQ-SECB-01", headers={"Authorization": f"Bearer {p_tok2}", "If-Match": '"2"', "Idempotency-Key": "idem-p-2", "X-Tenant-Id": "tenant-cmo-prod-01"}, json={"status": "REJECTED", "approval": {"request_id": "REQ-SECB-01", "decision": "REJECTED", "reviewer": "tester", "decision_notes": "dup", "decided_at": now_iso}, "updated_at": now_iso})
+    assert r_p_dup.status_code == 401
+
+    # 3. request_id validation in body and path
+    bad_rid_tok = _mint(priv, kid, policy_reference="masterdb.cmo.workflows.write@v1")
+    assert client.post("/cmo/workflows", headers={"Authorization": f"Bearer {bad_rid_tok}", "Idempotency-Key": "idem-bad-1", "X-Tenant-Id": "tenant-cmo-prod-01"}, json={**payload, "record": {**payload["record"], "request_id": "bad id with spaces"}}).status_code == 422
+    bad_path_tok = _mint(priv, kid, policy_reference="masterdb.cmo.workflows.read@v1")
+    assert client.get(f"/cmo/workflows/{'a' * 129}", headers={"Authorization": f"Bearer {bad_path_tok}", "X-Tenant-Id": "tenant-cmo-prod-01"}).status_code == 422
+
+    # 4. Pravah topic/entity_type restrictions & repeated sub
+    e_tok1 = _mint(priv, kid, policy_reference="masterdb.pravah.events.write@v1", sub="Sub-Pravah-1")
+    e_tok2 = _mint(priv, kid, policy_reference="masterdb.pravah.events.write@v1", sub="sub-pravah-1")
+    bad_topic_tok = _mint(priv, kid, policy_reference="masterdb.pravah.events.write@v1")
+    assert client.post("/pravah/events", headers={"Authorization": f"Bearer {bad_topic_tok}"}, json={"event_id": "e-bad-t", "topic": "cmo.workflow", "event_type": "INGESTION_REQUESTED", "entity_type": "package", "entity_id": "REQ-SECB-01", "producer": "x", "target_status": "INGESTED", "payload": {}, "correlation_id": "TRC-1", "idempotency_key": "idem-e-bad-t"}).status_code == 403
+    assert client.post("/pravah/events", headers={"Authorization": f"Bearer {e_tok1}"}, json={"event_id": f"e-{uuid.uuid4().hex[:6]}", "topic": "cmo.workflow", "event_type": "INGESTION_REQUESTED", "entity_type": "dataset", "entity_id": f"ent-{uuid.uuid4().hex[:6]}", "producer": "x", "target_status": "INGESTED", "payload": {}, "correlation_id": "TRC-1", "idempotency_key": f"idem-e-{uuid.uuid4().hex[:6]}"}).status_code == 201
+    r_e_dup = client.post("/pravah/events", headers={"Authorization": f"Bearer {e_tok2}"}, json={"event_id": f"e-{uuid.uuid4().hex[:6]}", "topic": "cmo.workflow", "event_type": "INGESTION_REQUESTED", "entity_type": "dataset", "entity_id": "ent-2", "producer": "x", "target_status": "INGESTED", "payload": {}, "correlation_id": "TRC-1", "idempotency_key": f"idem-e-{uuid.uuid4().hex[:6]}"})
+    assert r_e_dup.status_code == 401
+
+    # 5. Service identity without explicit AUTH_ALLOWED_TENANTS_<ID> returns 403
+    monkeypatch.delenv("AUTH_ALLOWED_TENANTS_BHIV_CMO_AGENT_PROD_V1", raising=False)
+    no_ten_tok = _mint(priv, kid, policy_reference="masterdb.cmo.workflows.read@v1")
+    assert client.get("/cmo/workflows", headers={"Authorization": f"Bearer {no_ten_tok}"}).status_code == 403
+
+
+def test_section_c_masterdb_hardening_checks(tmp_path, monkeypatch):
+    priv, pub_x, kid = _new_ed()
+    replay = SarathiReplayStore(database_url=f"sqlite:///{(tmp_path / 'replay_secc.db').as_posix()}")
+    reg = SarathiCallerRegistry({"bhiv.cmo.agent.prod.v1": SarathiCallerPolicy(evaluator_id="bhiv.cmo.agent.prod.v1", allowed_policies=["masterdb.read@v1"], allowed_operations=["masterdb:read"])})
+    svc = AuthService(secret_key="test-local-secret-only-not-prod-0123456789", sarathi_pinned_keys=json.dumps({kid: pub_x}), sarathi_issuer="https://sarathi.bhiv.internal/authority", sarathi_audience="masterdb", sarathi_registry=reg, sarathi_replay_store=replay)
+
+    now = time.time()
+    for bad_exec in ("bad exec", "x" * 129):
+        tok = jwt.encode({"iss": "https://sarathi.bhiv.internal/authority", "aud": "masterdb", "sub": "s1", "iat": int(now), "nbf": int(now), "exp": int(now) + 30, "jti": str(uuid.uuid4()), "sarathi:evaluator_id": "bhiv.cmo.agent.prod.v1", "sarathi:policy_reference": "masterdb.read@v1", "sarathi:verdict": "ALLOW", "sarathi:trace_id": "trc-1", "sarathi:execution_id": bad_exec}, priv, algorithm="EdDSA", headers={"kid": kid})
+        with pytest.raises(AuthTokenError, match="sarathi:execution_id"):
+            svc.decode_token(tok)
+
+    # Missing exp / nbf / iat and premature nbf
+    for omit in ("exp", "nbf", "iat"):
+        claims = {"iss": "https://sarathi.bhiv.internal/authority", "aud": "masterdb", "sub": "s1", "iat": int(now), "nbf": int(now), "exp": int(now) + 30, "jti": str(uuid.uuid4()), "sarathi:evaluator_id": "bhiv.cmo.agent.prod.v1", "sarathi:policy_reference": "masterdb.read@v1", "sarathi:verdict": "ALLOW", "sarathi:trace_id": "trc-1", "sarathi:execution_id": "exec-1"}
+        del claims[omit]
+        with pytest.raises(AuthTokenError):
+            svc.decode_token(jwt.encode(claims, priv, algorithm="EdDSA", headers={"kid": kid}))
+
+    premature = jwt.encode({"iss": "https://sarathi.bhiv.internal/authority", "aud": "masterdb", "sub": "s1", "iat": int(now) + 60, "nbf": int(now) + 60, "exp": int(now) + 90, "jti": str(uuid.uuid4()), "sarathi:evaluator_id": "bhiv.cmo.agent.prod.v1", "sarathi:policy_reference": "masterdb.read@v1", "sarathi:verdict": "ALLOW", "sarathi:trace_id": "trc-1", "sarathi:execution_id": "exec-1"}, priv, algorithm="EdDSA", headers={"kid": kid})
+    with pytest.raises(AuthTokenError, match="(?i)not yet valid"):
+        svc.decode_token(premature, now=now)
+
+    # Production mode rejects non-prod issuer and throwaway kid
+    monkeypatch.setenv("ENVIRONMENT", "production")
+    monkeypatch.setenv("AUTH_JWT_SECRET", "prod-test-secret-0123456789abcdef")
+    monkeypatch.setenv("JWT_ALGORITHM", "EdDSA")
+    monkeypatch.setenv("MASTERDB_DATABASE_URL", "postgresql://u:p@localhost:5432/db")
+    with pytest.raises(RuntimeError, match="Non-production Sarathi issuer"):
+        AuthService(sarathi_pinned_keys=json.dumps({kid: pub_x}), sarathi_issuer="https://sarathi.nonprod.invalid/authority", sarathi_replay_store=replay)
+    with pytest.raises(RuntimeError, match="throwaway Sarathi kid"):
+        AuthService(sarathi_pinned_keys=json.dumps({"619dc8d117f5b6ceb94dd92594e17cb613e0f2a505bde77b53e0f5ca47c6f47c": "iwl2enov53bFAt2nanR7UoKgi-vvXeKf9nOuR80qmTU"}), sarathi_issuer="https://sarathi.bhiv.internal/authority", sarathi_replay_store=replay)
