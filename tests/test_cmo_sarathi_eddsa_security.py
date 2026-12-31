@@ -237,3 +237,75 @@ def test_unconfirmed_cmo_policies_disabled_by_default_and_concurrent_replay_reje
         )
     assert statuses.count(200) == 1
     assert statuses.count(401) == 3
+
+
+def test_auth_entitled_apps_env_enforced_when_registry_entitlements_empty(tmp_path, monkeypatch):
+    priv, pub_x, kid = _new_ed()
+    replay = SarathiReplayStore(database_url=f"sqlite:///{(tmp_path / 'replay_ent.db').as_posix()}")
+    callers = {
+        "bhiv.cmo.agent.prod.v1": SarathiCallerPolicy(
+            evaluator_id="bhiv.cmo.agent.prod.v1",
+            enabled=True,
+            roles=["ecosystem-reader"],
+            scopes=["masterdb:cmo:read"],
+            entitlements=[],  # Intentionally empty; must rely on AUTH_ENTITLED_APPS_BHIV_CMO_AGENT_PROD_V1
+            allowed_policies=["masterdb.cmo.workflows.read@v1"],
+            allowed_operations=["cmo:workflows:read"],
+        )
+    }
+    monkeypatch.setenv("AUTH_SARATHI_ENABLED", "true")
+    auth_svc = AuthService(
+        secret_key="test-local-secret-only-not-prod-0123456789",
+        sarathi_pinned_keys=json.dumps({kid: pub_x}),
+        sarathi_issuer="https://sarathi.bhiv.internal/authority",
+        sarathi_audience="masterdb",
+        sarathi_registry=SarathiCallerRegistry(callers, allow_unconfirmed_policies=True),
+        sarathi_replay_store=replay,
+    )
+    cmo_svc = CmoWorkflowService(database_url=f"sqlite:///{(tmp_path / 'cmo_ent.db').as_posix()}", auto_migrate=True)
+    monkeypatch.setattr(main, "auth_service", auth_svc)
+    monkeypatch.setattr(main.app.state, "cmo_service", cmo_svc)
+    monkeypatch.delenv("AUTH_ENTITLED_APPS_BHIV_CMO_AGENT_PROD_V1", raising=False)
+    client = TestClient(main.app)
+
+    tok1 = _mint(priv, kid, policy_reference="masterdb.cmo.workflows.read@v1")
+    assert client.get("/cmo/workflows", headers={"Authorization": f"Bearer {tok1}"}).status_code == 403
+
+    monkeypatch.setenv("AUTH_ENTITLED_APPS_BHIV_CMO_AGENT_PROD_V1", "CMO_AGENT")
+    tok2 = _mint(priv, kid, policy_reference="masterdb.cmo.workflows.read@v1")
+    assert client.get("/cmo/workflows", headers={"Authorization": f"Bearer {tok2}"}).status_code == 200
+
+
+def test_production_key_isolation_rejects_unknown_throwaway_and_missing_keys(tmp_path):
+    prod_kid = "34c9360e7c217c451550d82a78a2321fbe219e4e8ca7abedbabd64428ec4b164"
+    prod_x = "-n20blueFa_FLURCtxozlATby0PqafpgQy7b4cR-V8I"
+    test_priv, _, test_kid = _new_ed()
+
+    # Production trust with ONLY approved Sarathi prod key rejects throwaway/test kid and unknown kid
+    prod_auth = AuthService(
+        secret_key="test-local-secret-only-not-prod-0123456789",
+        sarathi_pinned_keys=json.dumps({prod_kid: prod_x}),
+        sarathi_issuer="https://sarathi.bhiv.internal/authority",
+        sarathi_audience="masterdb",
+        sarathi_registry=SarathiCallerRegistry({}),
+        sarathi_replay_store=SarathiReplayStore(database_url=f"sqlite:///{(tmp_path / 'rep_p.db').as_posix()}"),
+    )
+    tok_test_key = _mint(test_priv, test_kid, policy_reference="masterdb.read@v1")
+    with pytest.raises(AuthTokenError, match="Unknown Sarathi signing key"):
+        prod_auth.decode_token(tok_test_key)
+
+    tok_unknown_kid = _mint(test_priv, "f" * 64, policy_reference="masterdb.read@v1")
+    with pytest.raises(AuthTokenError, match="Unknown Sarathi signing key"):
+        prod_auth.decode_token(tok_unknown_kid)
+
+    # Missing pinned keys fails closed
+    no_key_auth = AuthService(
+        secret_key="test-local-secret-only-not-prod-0123456789",
+        sarathi_pinned_keys="",
+        sarathi_issuer="https://sarathi.bhiv.internal/authority",
+        sarathi_audience="masterdb",
+        sarathi_registry=SarathiCallerRegistry({}),
+        sarathi_replay_store=SarathiReplayStore(database_url=f"sqlite:///{(tmp_path / 'rep_n.db').as_posix()}"),
+    )
+    with pytest.raises(AuthTokenError):
+        no_key_auth.decode_token(tok_test_key)
