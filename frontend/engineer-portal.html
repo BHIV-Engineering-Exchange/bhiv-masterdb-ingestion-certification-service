@@ -1,0 +1,535 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <title>MASTERDB Engineer Portal</title>
+    <style>
+      :root{--ink:#152235;--muted:#526277;--line:#d5dee7;--bg:#f6f8fb;--card:#fff;--ok:#087443;--ok-bg:#e7f6ee;--meta:#1d4ed8;--meta-bg:#e8f0fe;--warn:#9a5b00;--warn-bg:#fef4e2;--err:#b42318;--err-bg:#fdecec;--brand:#0f4c81}
+      *{box-sizing:border-box}
+      body{font:14px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;margin:0;color:var(--ink);background:var(--bg)}
+      header{background:var(--card);border-bottom:1px solid var(--line);padding:14px 24px;display:flex;gap:12px;align-items:center;flex-wrap:wrap;justify-content:space-between}
+      .brand{display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+      .brand h1{font-size:18px;margin:0}
+      .nav-links{display:flex;gap:10px;align-items:center}
+      .nav-links a,.nav-links button{font-size:13px;color:var(--brand);background:none;border:none;cursor:pointer;padding:4px 8px;text-decoration:none}
+      .nav-links button.active{font-weight:700;border-bottom:2px solid var(--brand)}
+      .auth-bar{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+      .user-pill{background:var(--bg);border:1px solid var(--line);border-radius:999px;padding:4px 12px;font-size:13px;color:var(--ink)}
+      button,.btn{font:inherit;padding:7px 13px;border-radius:6px;border:1px solid var(--line);background:var(--card);color:var(--ink);cursor:pointer;text-decoration:none;display:inline-flex;align-items:center;gap:6px}
+      button:disabled{opacity:.5;cursor:not-allowed}
+      .btn-primary{background:var(--brand);border-color:var(--brand);color:#fff;font-weight:600}
+      .btn-danger{background:var(--err);border-color:var(--err);color:#fff;font-weight:600}
+      main{max-width:1320px;margin:0 auto;padding:20px 24px 48px}
+      .banner{border:1px solid var(--line);border-radius:8px;padding:12px 14px;background:var(--card);margin-bottom:14px;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
+      .banner.error{background:var(--err-bg);border-color:#f3c0bc;color:var(--err)}
+      .banner.warn{background:var(--warn-bg);border-color:#f4d399;color:var(--warn)}
+      .banner.ok{background:var(--ok-bg);border-color:#b7e3cb;color:var(--ok)}
+      .panel{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:18px;margin-bottom:16px}
+      .controls{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:16px}
+      .controls input,.controls select,.field-input{font:inherit;padding:8px 10px;border:1px solid var(--line);border-radius:6px;background:var(--card);color:var(--ink)}
+      .controls input{min-width:220px;flex:1}
+      .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(310px,1fr));gap:14px}
+      .card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:15px;display:flex;flex-direction:column;gap:8px}
+      .card h2,.card h3{font-size:16px;margin:0}
+      .meta-id{font-family:ui-monospace,Consolas,monospace;font-size:12px;color:var(--muted);word-break:break-all}
+      .badges{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+      .badge{font-size:11px;font-weight:700;padding:2px 8px;border-radius:999px;letter-spacing:.02em;text-transform:uppercase}
+      .badge-ok{background:var(--ok-bg);color:var(--ok)}
+      .badge-meta{background:var(--meta-bg);color:var(--meta)}
+      .badge-err{background:var(--err-bg);color:var(--err)}
+      .badge-warn{background:var(--warn-bg);color:var(--warn)}
+      .badge-neutral{background:var(--bg);color:var(--muted);border:1px solid var(--line)}
+      .kv-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:12px;margin:12px 0}
+      .kv-item{background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:10px 12px}
+      .kv-label{font-size:11px;text-transform:uppercase;color:var(--muted);font-weight:600}
+      .kv-val{font-size:14px;font-weight:600;margin-top:2px;word-break:break-word}
+      table{width:100%;border-collapse:collapse}
+      td,th{border-bottom:1px solid var(--line);padding:9px 12px;text-align:left;font-size:13px;vertical-align:top}
+      th{background:var(--bg);font-weight:600}
+      .pagination{display:flex;gap:10px;align-items:center;justify-content:flex-end;margin-top:14px}
+      .tabs{display:flex;gap:8px;border-bottom:1px solid var(--line);margin-bottom:16px;padding-bottom:8px;flex-wrap:wrap}
+      .tab{padding:6px 12px;border-radius:6px;border:1px solid transparent;background:none;cursor:pointer}
+      .tab.active{background:var(--brand);color:#fff;font-weight:600}
+      .muted{color:var(--muted)}
+      pre{margin:0;white-space:pre-wrap;word-break:break-word;font-size:12px;background:var(--bg);padding:10px;border-radius:6px;border:1px solid var(--line)}
+    </style>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script>
+      // Self-contained React-compatible component & hook runtime (zero external CDN dependency)
+      const React = (() => {
+        let rootComp = null, rootEl = null, hooks = [], hookIdx = 0, effects = [];
+        function createElement(type, props, ...children) {
+          return { type, props: props || {}, children: children.flat(Infinity).filter(c => c !== null && c !== undefined && c !== false && c !== true) };
+        }
+        function renderNode(vnode) {
+          if (typeof vnode === 'string' || typeof vnode === 'number') return document.createTextNode(String(vnode));
+          if (!vnode || typeof vnode !== 'object') return document.createTextNode('');
+          if (typeof vnode.type === 'function') return renderNode(vnode.type(Object.assign({}, vnode.props, { children: vnode.children })));
+          const el = document.createElement(vnode.type);
+          for (const [k, v] of Object.entries(vnode.props || {})) {
+            if (k === 'className') el.className = v;
+            else if (k === 'style' && typeof v === 'object') Object.assign(el.style, v);
+            else if (k.startsWith('on') && typeof v === 'function') {
+              const evName = (k === 'onChange' && (vnode.type === 'input' || vnode.type === 'textarea')) ? 'input' : k.slice(2).toLowerCase();
+              el.addEventListener(evName, v);
+            }
+            else if (k === 'disabled' || k === 'checked' || k === 'selected') { if (v) el[k] = true; }
+            else if (k === 'value') el.value = v;
+            else if (v !== undefined && v !== null && v !== false) el.setAttribute(k, String(v));
+          }
+          for (const child of (vnode.children || [])) el.appendChild(renderNode(child));
+          return el;
+        }
+        function flush() {
+          if (!rootComp || !rootEl) return;
+          hookIdx = 0; effects = [];
+          const tree = renderNode(rootComp);
+          rootEl.innerHTML = '';
+          rootEl.appendChild(tree);
+          const pending = effects.slice();
+          effects = [];
+          pending.forEach(fn => fn());
+        }
+        function useState(init) {
+          const i = hookIdx++;
+          if (!(i in hooks)) hooks[i] = typeof init === 'function' ? init() : init;
+          const setState = val => {
+            hooks[i] = typeof val === 'function' ? val(hooks[i]) : val;
+            queueMicrotask(flush);
+          };
+          return [hooks[i], setState];
+        }
+        function useEffect(fn, deps) {
+          const i = hookIdx++;
+          const prev = hooks[i];
+          const changed = !prev || !deps || deps.some((d, idx) => !Object.is(d, prev.deps[idx]));
+          if (changed) {
+            hooks[i] = { deps };
+            effects.push(fn);
+          }
+        }
+        function useCallback(fn, deps) { return fn; }
+        return { createElement, useState, useEffect, useCallback, _mount(comp, el) { rootComp = comp; rootEl = el; flush(); } };
+      })();
+      const ReactDOM = { createRoot(el) { return { render(comp) { React._mount(comp, el); } }; } };
+      const e = React.createElement;
+      const { useState, useEffect, useCallback } = React;
+      const apiBase = location.origin.replace(/\/$/, '');
+
+      function getCookie(name) {
+        const prefix = name + '=';
+        return document.cookie.split(';').map(s => s.trim()).find(s => s.startsWith(prefix))?.slice(prefix.length) || '';
+      }
+
+      async function portalFetch(path, options = {}, session = null) {
+        const method = (options.method || 'GET').toUpperCase();
+        const headers = Object.assign({ 'Accept': 'application/json' }, options.headers || {});
+        if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(method)) {
+          const csrf = (session && session.csrf_token) || getCookie('masterdb_csrf');
+          if (csrf) headers['X-CSRF-Token'] = csrf;
+          if (options.body && !headers['Content-Type']) headers['Content-Type'] = 'application/json';
+        }
+        const res = await fetch(apiBase + path, Object.assign({ credentials: 'same-origin', headers }, options));
+        return res;
+      }
+
+      function readAuthError() {
+        const params = new URLSearchParams(location.search);
+        const err = params.get('auth_error');
+        if (!err) return null;
+        params.delete('auth_error');
+        const cleaned = params.toString();
+        history.replaceState({}, '', location.pathname + (cleaned ? '?' + cleaned : ''));
+        if (err === 'cancelled_or_denied') return 'Company sign-in was cancelled or denied by the identity provider.';
+        if (err === 'sso_unavailable') return 'Company SSO is currently unavailable in this environment.';
+        return 'Authentication failed. Please sign in again with your company account.';
+      }
+
+      // Screen 1: Company Login
+      function CompanyLoginScreen({ ssoStatus, authError }) {
+        const configured = Boolean(ssoStatus && ssoStatus.configured && ssoStatus.login_endpoint);
+        const startLogin = () => {
+          if (!configured) return;
+          const next = location.pathname + location.search;
+          location.assign(`${apiBase}${ssoStatus.login_endpoint}?next=${encodeURIComponent(next)}`);
+        };
+        return e('div', { className: 'panel', style: { maxWidth: 640, margin: '40px auto' } },
+          e('h2', null, 'MASTERDB Engineer Portal — Company Sign-In'),
+          e('p', { className: 'muted' }, 'Authenticate through your organization\'s Pravesh / TANTRA / Sarathi identity provider with MFA. Manual JWT or token entry is disabled.'),
+          authError && e('div', { className: 'banner error' }, authError),
+          !configured && e('div', { className: 'banner warn' }, 'Company SSO is not configured in this environment (PRAVESH_AUTH_API_URL / AUTH_SSO_LOGIN_URL). Contact your platform administrator.'),
+          e('div', { className: 'kv-grid' },
+            e('div', { className: 'kv-item' }, e('div', { className: 'kv-label' }, 'SSO Provider'), e('div', { className: 'kv-val' }, (ssoStatus && ssoStatus.provider) || 'pravesh')),
+            e('div', { className: 'kv-item' }, e('div', { className: 'kv-label' }, 'Session Mode'), e('div', { className: 'kv-val' }, 'HttpOnly Cookie + CSRF')),
+            e('div', { className: 'kv-item' }, e('div', { className: 'kv-label' }, 'Manual Token Entry'), e('div', { className: 'kv-val' }, 'Disabled'))
+          ),
+          e('button', { className: 'btn-primary', disabled: !configured, onClick: startLogin }, 'Sign in with Company SSO')
+        );
+      }
+
+      // Screen 6: Access Restricted
+      function AccessRestrictedScreen({ code, message, onBack, onSignIn }) {
+        return e('div', { className: 'panel', style: { maxWidth: 680, margin: '24px auto' } },
+          e('div', { className: 'badges', style: { marginBottom: 10 } },
+            e('span', { className: 'badge badge-err' }, `HTTP ${code || 403}`),
+            e('span', { className: 'badge badge-neutral' }, 'Access Restricted')
+          ),
+          e('h2', null, code === 401 ? 'Authentication Required' : 'Access Denied'),
+          e('p', { className: 'muted' }, message || 'You do not have permission to view this resource or perform this operation. No protected metadata or records have been exposed.'),
+          e('div', { style: { display: 'flex', gap: 10, marginTop: 16 } },
+            onBack && e('button', { onClick: onBack }, 'Back to Dataset Catalog'),
+            code === 401 && onSignIn && e('button', { className: 'btn-primary', onClick: onSignIn }, 'Sign in with Company SSO')
+          )
+        );
+      }
+
+      // Screen 2: Dataset Catalog
+      function DatasetCatalogScreen({ session, onSelectDataset, onRestricted }) {
+        const [search, setSearch] = useState('');
+        const [category, setCategory] = useState('');
+        const [owner, setOwner] = useState('');
+        const [certStatus, setCertStatus] = useState('');
+        const [offset, setOffset] = useState(0);
+        const limit = 12;
+        const [data, setData] = useState({ datasets: [], total: 0, tenant_id: session.tenant_id });
+        const [loading, setLoading] = useState(true);
+        const [error, setError] = useState(null);
+
+        const loadCatalog = useCallback(async () => {
+          setLoading(true);
+          setError(null);
+          const params = new URLSearchParams({ limit: String(limit), offset: String(offset) });
+          if (search.trim()) params.set('search', search.trim());
+          if (category.trim()) params.set('category', category.trim());
+          if (owner.trim()) params.set('owner', owner.trim());
+          if (certStatus.trim()) params.set('certification_status', certStatus.trim());
+          try {
+            const res = await portalFetch(`/portal/datasets?${params.toString()}`, {}, session);
+            if (res.status === 401 || res.status === 403) {
+              const body = await res.json().catch(() => ({}));
+              onRestricted(res.status, (body.error && body.error.message) || body.detail);
+              return;
+            }
+            if (!res.ok) throw new Error(`Catalog returned HTTP ${res.status}`);
+            const json = await res.json();
+            setData(json);
+          } catch (err) {
+            setError(err.message);
+          } finally {
+            setLoading(false);
+          }
+        }, [search, category, owner, certStatus, offset, session, onRestricted]);
+
+        useEffect(() => { loadCatalog(); }, [loadCatalog]);
+
+        return e('div', null,
+          e('div', { className: 'banner' },
+            e('span', null, `Authorized Dataset Catalog · Tenant: ${data.tenant_id || session.tenant_id || 'N/A'} · Total: ${data.total}`),
+            e('button', { onClick: loadCatalog }, 'Refresh')
+          ),
+          e('div', { className: 'controls' },
+            e('input', { type: 'search', placeholder: 'Search authorized datasets…', value: search, onChange: ev => { setOffset(0); setSearch(ev.target.value); } }),
+            e('input', { type: 'text', placeholder: 'Category', value: category, onChange: ev => { setOffset(0); setCategory(ev.target.value); }, style: { maxWidth: 160 } }),
+            e('input', { type: 'text', placeholder: 'Owner', value: owner, onChange: ev => { setOffset(0); setOwner(ev.target.value); }, style: { maxWidth: 160 } }),
+            e('select', { value: certStatus, onChange: ev => { setOffset(0); setCertStatus(ev.target.value); } },
+              e('option', { value: '' }, 'All certification states'),
+              e('option', { value: 'CERTIFIED' }, 'CERTIFIED'),
+              e('option', { value: 'RETRIEVAL_READY' }, 'RETRIEVAL_READY'),
+              e('option', { value: 'REGISTERED' }, 'REGISTERED'),
+              e('option', { value: 'DEPRECATED' }, 'DEPRECATED')
+            )
+          ),
+          error && e('div', { className: 'banner error' }, error),
+          loading
+            ? e('div', { className: 'panel' }, 'Loading authorized datasets…')
+            : !data.datasets.length
+              ? e('div', { className: 'panel muted' }, 'No authorized datasets match your current filters.')
+              : e('div', { className: 'grid' },
+                  data.datasets.map(d => e('div', { key: d.dataset_id, className: 'card' },
+                    e('div', { className: 'badges' },
+                      e('span', { className: 'badge badge-ok' }, d.certification_status),
+                      e('span', { className: 'badge badge-meta' }, d.access_level),
+                      e('span', { className: 'badge badge-neutral' }, d.category)
+                    ),
+                    e('h3', null, d.name),
+                    e('div', { className: 'meta-id' }, d.dataset_id),
+                    e('p', { className: 'muted', style: { margin: 0 } }, d.description || 'No description provided.'),
+                    e('div', { className: 'muted', style: { fontSize: 12 } }, `Owner: ${d.owner} · Tenant: ${d.tenant_id}`),
+                    e('div', { style: { marginTop: 'auto', paddingTop: 8 } },
+                      e('button', { className: 'btn-primary', onClick: () => onSelectDataset(d.dataset_id) }, 'Open Dataset')
+                    )
+                  ))
+                ),
+          e('div', { className: 'pagination' },
+            e('button', { disabled: offset === 0, onClick: () => setOffset(Math.max(0, offset - limit)) }, 'Previous'),
+            e('span', { className: 'muted' }, `Showing ${data.datasets.length} of ${data.total}`),
+            e('button', { disabled: offset + limit >= data.total, onClick: () => setOffset(offset + limit) }, 'Next')
+          )
+        );
+      }
+
+      // Screen 3, 4, 5: Dataset Details + Data Preview + Download/Query
+      function DatasetWorkspace({ datasetId, session, onBack, onRestricted }) {
+        const [tab, setTab] = useState('details');
+        const [detail, setDetail] = useState(null);
+        const [loading, setLoading] = useState(true);
+        const [previewData, setPreviewData] = useState(null);
+        const [previewOffset, setPreviewOffset] = useState(0);
+        const [queryFilters, setQueryFilters] = useState({});
+        const [queryResult, setQueryResult] = useState(null);
+        const [exportStatus, setExportStatus] = useState(null);
+        const [stewardDesc, setStewardDesc] = useState('');
+        const [stewardMsg, setStewardMsg] = useState(null);
+
+        const loadDetail = useCallback(async () => {
+          setLoading(true);
+          const res = await portalFetch(`/portal/datasets/${encodeURIComponent(datasetId)}`, {}, session);
+          if (res.status === 401 || res.status === 403) {
+            const body = await res.json().catch(() => ({}));
+            onRestricted(res.status, (body.error && body.error.message) || body.detail);
+            return;
+          }
+          if (res.ok) {
+            const json = await res.json();
+            setDetail(json);
+            setStewardDesc(json.description || '');
+          }
+          setLoading(false);
+        }, [datasetId, session, onRestricted]);
+
+        useEffect(() => { loadDetail(); }, [loadDetail]);
+
+        const loadPreview = async (off = 0) => {
+          const res = await portalFetch(`/portal/datasets/${encodeURIComponent(datasetId)}/preview?limit=20&offset=${off}`, {}, session);
+          if (res.status === 401 || res.status === 403) {
+            const body = await res.json().catch(() => ({}));
+            onRestricted(res.status, (body.error && body.error.message) || body.detail);
+            return;
+          }
+          if (res.ok) {
+            setPreviewOffset(off);
+            setPreviewData(await res.json());
+          }
+        };
+
+        const runQuery = async () => {
+          const res = await portalFetch(`/portal/datasets/${encodeURIComponent(datasetId)}/query`, {
+            method: 'POST',
+            body: JSON.stringify({ filters: queryFilters, limit: 50, offset: 0 }),
+          }, session);
+          if (res.status === 401 || res.status === 403) {
+            const body = await res.json().catch(() => ({}));
+            onRestricted(res.status, (body.error && body.error.message) || body.detail);
+            return;
+          }
+          if (res.ok) setQueryResult(await res.json());
+        };
+
+        const runExport = async () => {
+          setExportStatus({ state: 'creating', message: 'Generating governed CSV export…' });
+          const res = await portalFetch(`/portal/datasets/${encodeURIComponent(datasetId)}/export`, {
+            method: 'POST',
+            body: JSON.stringify({ filters: queryFilters, limit: 500 }),
+          }, session);
+          if (res.status === 401 || res.status === 403) {
+            const body = await res.json().catch(() => ({}));
+            onRestricted(res.status, (body.error && body.error.message) || body.detail);
+            return;
+          }
+          if (!res.ok) {
+            setExportStatus({ state: 'error', message: `Export creation failed (HTTP ${res.status})` });
+            return;
+          }
+          const exp = await res.json();
+          const dlRes = await portalFetch(exp.download_url, {}, session);
+          if (!dlRes.ok) {
+            setExportStatus({ state: 'error', message: `Download denied or expired (HTTP ${dlRes.status})` });
+            return;
+          }
+          const csvText = await dlRes.text();
+          const blob = new Blob([csvText], { type: 'text/csv' });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = `${datasetId}_${exp.export_id}.csv`;
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          URL.revokeObjectURL(url);
+          setExportStatus({ state: 'done', message: `Downloaded ${exp.row_count} rows (Export ID: ${exp.export_id}). One-time download URL has been consumed and cannot be reused.` });
+        };
+
+        const saveMetadata = async () => {
+          const res = await portalFetch(`/portal/datasets/${encodeURIComponent(datasetId)}/metadata`, {
+            method: 'PATCH',
+            body: JSON.stringify({ description: stewardDesc }),
+          }, session);
+          if (res.ok) {
+            setStewardMsg('Metadata updated and audited.');
+            loadDetail();
+          } else {
+            const b = await res.json().catch(() => ({}));
+            setStewardMsg(b.detail || `Failed (HTTP ${res.status})`);
+          }
+        };
+
+        if (loading || !detail) return e('div', { className: 'panel' }, 'Loading dataset workspace…');
+
+        const ops = detail.available_operations || [];
+        return e('div', null,
+          e('div', { className: 'banner' },
+            e('div', null, e('strong', null, detail.name), ' ', e('span', { className: 'meta-id' }, detail.dataset_id)),
+            e('button', { onClick: onBack }, '← Back to Catalog')
+          ),
+          e('div', { className: 'tabs' },
+            e('button', { className: 'tab' + (tab === 'details' ? ' active' : ''), onClick: () => setTab('details') }, 'Dataset Details'),
+            ops.includes('preview') && e('button', { className: 'tab' + (tab === 'preview' ? ' active' : ''), onClick: () => { setTab('preview'); loadPreview(0); } }, 'Data Preview'),
+            (ops.includes('query') || ops.includes('export')) && e('button', { className: 'tab' + (tab === 'query' ? ' active' : ''), onClick: () => setTab('query') }, 'Download / Query')
+          ),
+          tab === 'details' && e('div', { className: 'panel' },
+            e('p', null, detail.description || 'No description.'),
+            e('div', { className: 'kv-grid' },
+              e('div', { className: 'kv-item' }, e('div', { className: 'kv-label' }, 'Tenant Ownership'), e('div', { className: 'kv-val' }, detail.tenant_id)),
+              e('div', { className: 'kv-item' }, e('div', { className: 'kv-label' }, 'Dataset Owner'), e('div', { className: 'kv-val' }, detail.owner)),
+              e('div', { className: 'kv-item' }, e('div', { className: 'kv-label' }, 'Certification Status'), e('div', { className: 'kv-val' }, detail.certification_status)),
+              e('div', { className: 'kv-item' }, e('div', { className: 'kv-label' }, 'Your Access Level'), e('div', { className: 'kv-val' }, detail.access_level)),
+              e('div', { className: 'kv-item' }, e('div', { className: 'kv-label' }, 'Record Count'), e('div', { className: 'kv-val' }, String(detail.record_count)))
+            ),
+            e('h3', null, 'Available Columns / Fields'),
+            e('div', { className: 'badges', style: { marginBottom: 14 } }, (detail.columns || []).map(c => e('span', { key: c, className: 'badge badge-neutral' }, c))),
+            e('h3', null, 'Available Operations'),
+            e('div', { className: 'badges', style: { marginBottom: 14 } }, ops.map(o => e('span', { key: o, className: 'badge badge-meta' }, o))),
+            e('h3', null, 'Metadata'),
+            e('pre', null, JSON.stringify(detail.metadata || {}, null, 2)),
+            ops.includes('manage_metadata') && e('div', { style: { marginTop: 18, borderTop: '1px solid var(--line)', paddingTop: 14 } },
+              e('h3', null, 'Steward Metadata Management'),
+              e('div', { style: { display: 'flex', gap: 10, marginTop: 8 } },
+                e('input', { className: 'field-input', style: { flex: 1 }, value: stewardDesc, onChange: ev => setStewardDesc(ev.target.value) }),
+                e('button', { className: 'btn-primary', onClick: saveMetadata }, 'Save Description')
+              ),
+              stewardMsg && e('p', { className: 'muted' }, stewardMsg)
+            )
+          ),
+          tab === 'preview' && e('div', { className: 'panel' },
+            e('h3', null, 'Governed Data Preview'),
+            previewData && previewData.records && previewData.records.length
+              ? e('div', null,
+                  e('table', null,
+                    e('thead', null, e('tr', null, previewData.columns.map(c => e('th', { key: c }, c)))),
+                    e('tbody', null, previewData.records.map((row, idx) => e('tr', { key: idx }, previewData.columns.map(c => e('td', { key: c }, String(row[c] ?? ''))))))
+                  ),
+                  e('div', { className: 'pagination' },
+                    e('button', { disabled: previewOffset === 0, onClick: () => loadPreview(Math.max(0, previewOffset - 20)) }, 'Previous'),
+                    e('span', { className: 'muted' }, `Rows ${previewOffset + 1}–${previewOffset + previewData.records.length} of ${previewData.total}`),
+                    e('button', { disabled: previewOffset + 20 >= previewData.total, onClick: () => loadPreview(previewOffset + 20) }, 'Next')
+                  )
+                )
+              : e('p', { className: 'muted' }, 'No preview records available.')
+          ),
+          tab === 'query' && e('div', { className: 'panel' },
+            e('h3', null, 'Governed Query & CSV Export'),
+            e('p', { className: 'muted' }, 'Queries and CSV exports are strictly server-authorized, field-filtered, and audit-logged. Export URLs are single-use.'),
+            e('div', { className: 'controls' },
+              (detail.columns || []).slice(0, 3).map(col => e('input', {
+                key: col,
+                placeholder: `Filter ${col}…`,
+                value: queryFilters[col] || '',
+                onChange: ev => setQueryFilters(Object.assign({}, queryFilters, { [col]: ev.target.value }))
+              })),
+              ops.includes('query') && e('button', { className: 'btn-primary', onClick: runQuery }, 'Run Authorized Query'),
+              ops.includes('export') && e('button', { onClick: runExport }, 'Export Governed CSV')
+            ),
+            exportStatus && e('div', { className: 'banner ' + (exportStatus.state === 'error' ? 'error' : exportStatus.state === 'done' ? 'ok' : '') }, exportStatus.message),
+            queryResult && e('div', { style: { marginTop: 14 } },
+              e('div', { className: 'muted', style: { marginBottom: 8 } }, `Query ID: ${queryResult.query_id} · Matched: ${queryResult.total_matched}`),
+              e('pre', null, JSON.stringify(queryResult.records, null, 2))
+            )
+          )
+        );
+      }
+
+      function App() {
+        const [ssoStatus, setSsoStatus] = useState(null);
+        const [session, setSession] = useState(null);
+        const [loading, setLoading] = useState(true);
+        const [selectedDataset, setSelectedDataset] = useState(null);
+        const [restricted, setRestricted] = useState(null);
+        const [authError] = useState(() => readAuthError());
+
+        useEffect(() => {
+          (async () => {
+            try {
+              const sRes = await fetch(apiBase + '/auth/sso/status', { credentials: 'same-origin' });
+              if (sRes.ok) setSsoStatus(await sRes.json());
+            } catch (_) {}
+            try {
+              const meRes = await fetch(apiBase + '/auth/session', { credentials: 'same-origin' });
+              if (meRes.ok) setSession(await meRes.json());
+            } catch (_) {}
+            setLoading(false);
+          })();
+        }, []);
+
+        const handleLogout = async () => {
+          const csrf = (session && session.csrf_token) || getCookie('masterdb_csrf');
+          const res = await fetch(apiBase + '/auth/logout', {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: csrf ? { 'X-CSRF-Token': csrf } : {},
+          });
+          const data = await res.json().catch(() => ({}));
+          setSession(null);
+          setSelectedDataset(null);
+          setRestricted(null);
+          if (data.sso_logout_url) location.assign(data.sso_logout_url);
+        };
+
+        return e('div', null,
+          e('header', null,
+            e('div', { className: 'brand' },
+              e('h1', null, 'MASTERDB Engineer Portal'),
+              e('div', { className: 'nav-links' },
+                session && e('button', { className: !selectedDataset && !restricted ? 'active' : '', onClick: () => { setSelectedDataset(null); setRestricted(null); } }, 'Dataset Catalog'),
+                e('a', { href: '/live-datasets/registry' }, 'Live Registry')
+              )
+            ),
+            session && e('div', { className: 'auth-bar' },
+              e('span', { className: 'user-pill' }, `${session.actor} · ${(session.roles || []).join(', ')} · Tenant: ${session.tenant_id || 'Unassigned'}`),
+              e('button', { onClick: handleLogout }, 'Sign out')
+            )
+          ),
+          e('main', null,
+            loading
+              ? e('div', { className: 'panel' }, 'Checking company SSO session…')
+              : !session
+                ? e(CompanyLoginScreen, { ssoStatus, authError })
+                : restricted
+                  ? e(AccessRestrictedScreen, {
+                      code: restricted.code,
+                      message: restricted.message,
+                      onBack: () => { setRestricted(null); setSelectedDataset(null); },
+                      onSignIn: () => { setSession(null); setRestricted(null); }
+                    })
+                  : selectedDataset
+                    ? e(DatasetWorkspace, {
+                        datasetId: selectedDataset,
+                        session,
+                        onBack: () => setSelectedDataset(null),
+                        onRestricted: (code, message) => setRestricted({ code, message })
+                      })
+                    : e(DatasetCatalogScreen, {
+                        session,
+                        onSelectDataset: id => { setRestricted(null); setSelectedDataset(id); },
+                        onRestricted: (code, message) => setRestricted({ code, message })
+                      })
+          )
+        );
+      }
+
+      ReactDOM.createRoot(document.getElementById('root')).render(e(App));
+    </script>
+  </body>
+</html>

@@ -56,6 +56,8 @@ class BrowserSession:
     created_at: float
     expires_at: float
     issuer: str = "pravesh-sso"
+    tenant_id: Optional[str] = None
+    allowed_tenants: List[str] = field(default_factory=list)
     extra: Dict[str, str] = field(default_factory=dict)
 
     def to_identity(self) -> AuthIdentity:
@@ -68,6 +70,8 @@ class BrowserSession:
             issuer=self.issuer,
             is_tantra_verified=False,
             is_service_identity=False,
+            tenant_id=self.tenant_id,
+            allowed_tenants=list(self.allowed_tenants),
         )
 
     def to_public_dict(self) -> Dict[str, object]:
@@ -80,6 +84,8 @@ class BrowserSession:
             "auth_method": "SSO_SESSION",
             "provider": self.provider,
             "issuer": self.issuer,
+            "tenant_id": self.tenant_id,
+            "allowed_tenants": list(self.allowed_tenants),
             "expires_at": datetime.fromtimestamp(self.expires_at, tz=timezone.utc).isoformat(),
             "csrf_token": self.csrf_token,
         }
@@ -113,11 +119,17 @@ class BrowserSessionStore:
         email: Optional[str] = None,
         provider: str = "pravesh",
         issuer: str = "pravesh-sso",
+        tenant_id: Optional[str] = None,
+        allowed_tenants: Optional[List[str]] = None,
         ttl_seconds: Optional[int] = None,
         now: Optional[float] = None,
     ) -> BrowserSession:
         created = time.time() if now is None else float(now)
         ttl = self._ttl_seconds if ttl_seconds is None else max(1, int(ttl_seconds))
+        norm_allowed = [t.strip() for t in (allowed_tenants or []) if isinstance(t, str) and t.strip()]
+        norm_tenant = tenant_id.strip() if isinstance(tenant_id, str) and tenant_id.strip() else (norm_allowed[0] if norm_allowed else None)
+        if norm_tenant and norm_tenant not in norm_allowed:
+            norm_allowed.insert(0, norm_tenant)
         session = BrowserSession(
             session_id=secrets.token_urlsafe(32),
             csrf_token=secrets.token_urlsafe(32),
@@ -128,6 +140,8 @@ class BrowserSessionStore:
             entitlements=list(entitlements or []),
             provider=provider,
             issuer=issuer,
+            tenant_id=norm_tenant,
+            allowed_tenants=norm_allowed,
             created_at=created,
             expires_at=created + ttl,
         )

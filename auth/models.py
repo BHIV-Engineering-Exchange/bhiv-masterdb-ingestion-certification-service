@@ -6,7 +6,8 @@ from typing import Dict, Iterable, List, Optional, Set
 from pydantic import BaseModel, Field
 
 ADMIN_ROLES = {"bhiv-admin", "admin", "ADMIN"}
-OPERATOR_ROLES = {"operator", "bcaes-editor", "ingest:operator", "engineer", "FOREST_OFFICER"}
+STEWARD_ROLES = {"dataset_steward", "steward"}
+OPERATOR_ROLES = {"operator", "bcaes-editor", "ingest:operator", "engineer", "FOREST_OFFICER", "dataset_steward", "steward"}
 VIEWER_ROLES = {"viewer", "dashboard-viewer", "ecosystem-reader", "FIELD_AGENT"}
 EXTRA_FORBIDDEN_RS256_ROLES = {"masterdb_admin", "governor", "ansh_gov_lead"}
 
@@ -35,6 +36,36 @@ ROLE_PERMISSIONS: Dict[str, List[str]] = {
     "admin": ["*"],
     "ADMIN": ["*"],
     "operator": ["masterdb:capabilities:read", "masterdb:catalog:read", "masterdb:ingest:operator"],
+    "engineer": [
+        "masterdb:capabilities:read",
+        "masterdb:catalog:read",
+        "masterdb:datasets:read",
+        "masterdb:datasets:preview",
+        "masterdb:datasets:query",
+        "masterdb:datasets:export",
+    ],
+    "dataset_steward": [
+        "masterdb:capabilities:read",
+        "masterdb:catalog:read",
+        "masterdb:datasets:read",
+        "masterdb:datasets:preview",
+        "masterdb:datasets:query",
+        "masterdb:datasets:export",
+        "masterdb:datasets:manage_metadata",
+        "masterdb:datasets:manage_certification",
+        "masterdb:datasets:manage_access",
+    ],
+    "steward": [
+        "masterdb:capabilities:read",
+        "masterdb:catalog:read",
+        "masterdb:datasets:read",
+        "masterdb:datasets:preview",
+        "masterdb:datasets:query",
+        "masterdb:datasets:export",
+        "masterdb:datasets:manage_metadata",
+        "masterdb:datasets:manage_certification",
+        "masterdb:datasets:manage_access",
+    ],
     "bcaes-editor": ["masterdb:capabilities:read", "masterdb:catalog:read"],
     "ingest:operator": ["masterdb:capabilities:read"],
     "ecosystem-reader": ["masterdb:capabilities:read"],
@@ -82,6 +113,8 @@ class AuthIdentity(BaseModel):
     policy_reference: Optional[str] = None
     trace_id: Optional[str] = None
     execution_id: Optional[str] = None
+    tenant_id: Optional[str] = None
+    allowed_tenants: List[str] = Field(default_factory=list)
 
     def has_scope(self, required_scope: str) -> bool:
         """Check if identity possesses the required scope or admin privilege."""
