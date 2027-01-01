@@ -542,6 +542,27 @@ class AuthService:
             raise AuthTokenError(f"Invalid characters or length in {field_name}.")
         return value
 
+    @staticmethod
+    def _extract_tenant_claims(payload: Dict[str, Any]) -> tuple:
+        from auth.tenant import sanitize_tenant_id
+
+        raw_tenant = payload.get("tenant_id") or payload.get("sarathi:tenant_id")
+        tenant_id = sanitize_tenant_id(raw_tenant) if isinstance(raw_tenant, str) else None
+        raw_allowed = payload.get("allowed_tenants") or payload.get("tenants") or payload.get("sarathi:allowed_tenants") or []
+        allowed: List[str] = []
+        if isinstance(raw_allowed, str):
+            raw_allowed = [x.strip() for x in raw_allowed.split(",") if x.strip()]
+        if isinstance(raw_allowed, list):
+            for item in raw_allowed:
+                st = sanitize_tenant_id(item) if isinstance(item, str) else None
+                if st and st not in allowed:
+                    allowed.append(st)
+        if tenant_id and tenant_id not in allowed:
+            allowed.insert(0, tenant_id)
+        if not tenant_id and allowed:
+            tenant_id = allowed[0]
+        return tenant_id, allowed
+
     def _decode_sarathi_eddsa_token(
         self,
         token: str,
@@ -659,6 +680,7 @@ class AuthService:
                 execution_id=execution_id,
                 jti=jti.strip(),
             )
+        tenant_id, allowed_tenants = self._extract_tenant_claims(payload)
         return AuthIdentity(
             actor=caller.evaluator_id,
             roles=list(caller.roles),
@@ -674,6 +696,8 @@ class AuthService:
             policy_reference=str(policy_ref).strip(),
             trace_id=trace_id,
             execution_id=execution_id,
+            tenant_id=tenant_id,
+            allowed_tenants=allowed_tenants,
         )
 
     def decode_token(
@@ -850,6 +874,7 @@ class AuthService:
                         raise AuthTokenError(f"DENY:REPLAY_STORAGE_UNAVAILABLE: {exc}") from exc
 
             is_tantra = iss in ("tantra-sarathi", "masterdb-test-fixture", "masterdb", "masterdb-production")
+            tenant_id, allowed_tenants = self._extract_tenant_claims(payload)
             return AuthIdentity(
                 actor=sub.strip(),
                 roles=valid_roles,
@@ -858,6 +883,8 @@ class AuthService:
                 issuer=iss,
                 is_tantra_verified=is_tantra,
                 jti=str(jti) if jti else None,
+                tenant_id=tenant_id,
+                allowed_tenants=allowed_tenants,
             )
 
         elif alg == "HS256":
@@ -895,6 +922,7 @@ class AuthService:
             else:
                 parsed_scopes = []
 
+            tenant_id, allowed_tenants = self._extract_tenant_claims(payload)
             return AuthIdentity(
                 actor=sub.strip(),
                 roles=payload.get("roles", []),
@@ -903,6 +931,8 @@ class AuthService:
                 issuer=payload.get("iss", "masterdb-local"),
                 is_tantra_verified=False,
                 jti=str(jti) if jti else None,
+                tenant_id=tenant_id,
+                allowed_tenants=allowed_tenants,
             )
         else:
             raise AuthTokenError(f"Unsupported algorithm: {alg}")

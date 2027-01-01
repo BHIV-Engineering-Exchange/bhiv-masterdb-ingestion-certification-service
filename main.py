@@ -204,6 +204,7 @@ from api.vajra import router as vajra_router
 from api.cmo import router as cmo_router
 from api.governance import router as governance_router
 from api.governance_review import router as governance_review_router
+from api.portal import router as portal_router
 from governance.security.middleware import SecurityError as GovernanceSecurityError
 from services.cmo.schema import resolve_cmo_database_url
 from services.cmo.service import CmoWorkflowService
@@ -439,6 +440,7 @@ app.include_router(vajra_router)
 app.include_router(cmo_router)
 app.include_router(governance_router)
 app.include_router(governance_review_router)
+app.include_router(portal_router)
 
 logger = logging.getLogger("masterdb")
 if not logger.handlers:
@@ -770,6 +772,30 @@ _cmo_db_url = resolve_cmo_database_url(
 )
 cmo_service = CmoWorkflowService(database_url=_cmo_db_url)
 app.state.cmo_service = cmo_service
+
+from auth.tenant import TenantMembershipStore, get_trusted_tenants_for_identity
+from services.dataset_authorization import DatasetAuthorizationService
+from services.portal_governance import PortalGovernanceService
+
+tenant_membership_store = TenantMembershipStore(
+    store=_sql_store("tenant_memberships"),
+    store_dir=_persist_path("tenant_memberships") or "tenant_memberships_store",
+)
+dataset_authz_service = DatasetAuthorizationService(
+    store=_sql_store("dataset_policies"),
+    store_dir=_persist_path("dataset_policies") or "dataset_policies_store",
+)
+portal_governance_service = PortalGovernanceService(
+    export_store=_sql_store("portal_exports"),
+    query_store=_sql_store("portal_queries"),
+    audit_store=_sql_store("portal_audit"),
+    export_store_dir=_persist_path("portal_exports") or "portal_exports_store",
+    query_store_dir=_persist_path("portal_queries") or "portal_queries_store",
+    audit_store_dir=_persist_path("portal_audit") or "portal_audit_store",
+)
+app.state.tenant_membership_store = tenant_membership_store
+app.state.dataset_authz_service = dataset_authz_service
+app.state.portal_governance_service = portal_governance_service
 
 
 earthquake_observation_service = EarthquakeObservationService(
@@ -1310,7 +1336,13 @@ def ingest_dataset(
 @app.get("/ingest/jobs/{job_id}")
 def get_ingest_job(job_id: str, identity: AuthIdentity = Depends(get_identity)) -> dict:
     try:
-        return database_router_service.get_job(job_id).model_dump(mode="json")
+        job = database_router_service.get_job(job_id)
+        if job.actor != identity.actor and ADMIN_ROLE not in identity.roles and "operator" not in identity.roles:
+            raise HTTPException(
+                status_code=403,
+                detail=f"Not authorized to view ingestion job '{job_id}' owned by '{job.actor}'.",
+            )
+        return job.model_dump(mode="json")
     except JobNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
@@ -1325,6 +1357,8 @@ def list_ingest_jobs(
     jobs = database_router_service.list_jobs(
         dataset_id=dataset_id, target_database=target_database, status=status,
     )
+    if ADMIN_ROLE not in identity.roles and "operator" not in identity.roles:
+        jobs = [j for j in jobs if j.actor == identity.actor]
     return [job.model_dump(mode="json") for job in jobs]
 
 
@@ -2619,6 +2653,18 @@ def _create_sso_browser_session(request: Request, response: Response) -> Dict[st
         raise HTTPException(status_code=401, detail="DENY:MISSING_SSO_IDENTITY")
 
     trusted_roles = resolve_sso_roles(actor, idp_roles=claims.get("roles"))
+    claim_tenant = claims.get("tenant_id")
+    claim_allowed = claims.get("allowed_tenants") or []
+    temp_identity = AuthIdentity(
+        actor=actor,
+        roles=trusted_roles,
+        tenant_id=str(claim_tenant).strip() if isinstance(claim_tenant, str) and claim_tenant.strip() else None,
+        allowed_tenants=[str(t).strip() for t in claim_allowed if isinstance(t, str) and t.strip()],
+    )
+    resolved_tenants = get_trusted_tenants_for_identity(
+        temp_identity,
+        membership_store=getattr(request.app.state, "tenant_membership_store", None) or tenant_membership_store,
+    )
     session = browser_session_store.create_session(
         actor=actor,
         email=claims.get("email"),
@@ -2627,6 +2673,8 @@ def _create_sso_browser_session(request: Request, response: Response) -> Dict[st
         entitlements=list(claims.get("allowedApps") or []),
         provider="pravesh",
         issuer="pravesh-sso",
+        tenant_id=resolved_tenants[0] if resolved_tenants else None,
+        allowed_tenants=resolved_tenants,
     )
     _set_browser_session_cookies(response, session)
     log_security_decision(
@@ -5342,6 +5390,11 @@ def list_live_feed_datasets(
 @app.get("/live-datasets/registry", include_in_schema=False)
 def live_feed_registry_page() -> FileResponse:
     return FileResponse(os.path.join(os.path.dirname(__file__), "frontend", "live-dataset-registry.html"), media_type="text/html")
+
+
+@app.get("/portal", include_in_schema=False)
+def engineer_portal_page() -> FileResponse:
+    return FileResponse(os.path.join(os.path.dirname(__file__), "frontend", "engineer-portal.html"), media_type="text/html")
 
 
 # ---------------------------------------------------------------------------
