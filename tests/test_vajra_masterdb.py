@@ -1192,3 +1192,121 @@ def test_wallet_sso_login_http_route_and_user_sync(client, monkeypatch):
         assert auth_tok_prod.status_code == 403
     finally:
         main.app.state.pravesh_sso_adapter = prev_adapter
+
+
+def test_iso_utc_normalization_and_audit_chain_non_utc_timezone(tmp_path):
+    from datetime import datetime, timedelta, timezone
+    from zoneinfo import ZoneInfo
+    from services.vajra.service import _iso
+
+    naive_dt = datetime(2026, 12, 25, 7, 0, 0)
+    assert _iso(naive_dt) == "2026-12-25T07:00:00+00:00"
+
+    utc_dt = datetime(2026, 12, 25, 7, 0, 0, tzinfo=timezone.utc)
+    assert _iso(utc_dt) == "2026-12-25T07:00:00+00:00"
+
+    ist_tz = timezone(timedelta(hours=5, minutes=30))
+    ist_dt = datetime(2026, 12, 25, 12, 30, 0, tzinfo=ist_tz)
+    assert _iso(ist_dt) == "2026-12-25T07:00:00+00:00"
+
+    kolkata_dt = datetime(2026, 12, 25, 12, 30, 0, tzinfo=ZoneInfo("Asia/Kolkata"))
+    assert _iso(kolkata_dt) == "2026-12-25T07:00:00+00:00"
+    assert _iso(None) is None
+
+    db_url = f"sqlite:///{tmp_path / 'vajra_tz_audit.db'}"
+    svc = VajraRepositoryService(database_url=db_url)
+    for i in range(3):
+        svc.record_audit_provenance(
+            AuditProvenanceRequest(
+                trace_id=f"tr-tz-{i}",
+                request_id=f"req-tz-{i}",
+                capability_id="cap-vajra",
+                dataset_id="vajra.transactions",
+                action="tx_recorded",
+                actor="relay-tz",
+                content_digest=_sample_digest(f"tz-item-{i}"),
+                record_count=i + 1,
+                status="completed",
+            )
+        )
+        time.sleep(0.005)
+
+    # Fresh service instance simulates persistence across sessions
+    restarted = VajraRepositoryService(database_url=db_url)
+    res = restarted.verify_audit_chain()
+    assert res["valid"] is True
+    assert res["checked_count"] == 3
+
+    # Tampering rejection across sessions
+    with restarted._engine.begin() as conn:
+        conn.execute(
+            text("UPDATE audit_and_provenance SET content_digest = :bad WHERE trace_id = 'tr-tz-1'"),
+            {"bad": "f" * 64},
+        )
+    tampered = restarted.verify_audit_chain()
+    assert tampered["valid"] is False
+
+
+def test_postgres_audit_chain_utc_and_asia_kolkata_session_timezones():
+    import os
+    from sqlalchemy import create_engine, event
+
+    dsn = os.environ.get("MASTERDB_DATABASE_URL", "")
+    if not dsn.startswith(("postgresql://", "postgres://")):
+        pytest.skip("MASTERDB_DATABASE_URL PostgreSQL DSN not configured")
+
+    def _service_with_pg_timezone(tz_name: str) -> VajraRepositoryService:
+        svc = VajraRepositoryService(database_url=dsn)
+        svc._engine.dispose()
+        eng = create_engine(dsn, future=True)
+
+        @event.listens_for(eng, "connect")
+        def _set_tz(dbapi_conn, _conn_record):
+            cur = dbapi_conn.cursor()
+            cur.execute(f"SET TIME ZONE '{tz_name}'")
+            cur.close()
+
+        svc._engine = eng
+        return svc
+
+    utc_svc = _service_with_pg_timezone("UTC")
+    with utc_svc._engine.begin() as conn:
+        conn.execute(text("DELETE FROM vajra.audit_and_provenance"))
+
+    for i in range(3):
+        utc_svc.record_audit_provenance(
+            AuditProvenanceRequest(
+                trace_id=f"tr-pg-tz-{i}",
+                request_id=f"req-pg-tz-{i}",
+                capability_id="cap-vajra",
+                dataset_id="vajra.transactions",
+                action="tx_recorded",
+                actor="pg-tz-tester",
+                content_digest=_sample_digest(f"pg-tz-{i}"),
+                record_count=i + 1,
+                status="committed",
+            )
+        )
+        time.sleep(0.005)
+
+    res_utc = utc_svc.verify_audit_chain()
+    assert res_utc["valid"] is True
+    assert res_utc["checked_count"] == 3
+
+    # Verify the exact same persisted rows under Asia/Kolkata session timezone
+    ist_svc = _service_with_pg_timezone("Asia/Kolkata")
+    res_ist = ist_svc.verify_audit_chain()
+    assert res_ist["valid"] is True
+    assert res_ist["checked_count"] == 3
+    assert res_ist["head_hash"] == res_utc["head_hash"]
+
+    # Tampering rejection across sessions under Asia/Kolkata
+    with ist_svc._engine.begin() as conn:
+        conn.execute(
+            text("UPDATE vajra.audit_and_provenance SET content_digest = :bad WHERE trace_id = 'tr-pg-tz-1'"),
+            {"bad": "f" * 64},
+        )
+    tampered = ist_svc.verify_audit_chain()
+    assert tampered["valid"] is False
+    utc_svc._engine.dispose()
+    ist_svc._engine.dispose()
