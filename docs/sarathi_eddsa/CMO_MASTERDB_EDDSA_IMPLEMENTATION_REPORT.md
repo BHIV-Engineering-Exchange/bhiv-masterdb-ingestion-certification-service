@@ -1,25 +1,25 @@
 # CMO–MasterDB Sarathi EdDSA Implementation Report
 
 **Repositories & Draft PRs (`REVIEW ONLY — DO NOT MERGE OR DEPLOY`):**
-- **CMO (`BHIV-Engineering-Exchange/bhiv-cmo-agent`):** PR #8 (`feat/cmo-masterdb-sarathi-eddsa`)
-- **MasterDB (`BHIV-Engineering-Exchange/bhiv-masterdb-ingestion-certification-service`):** PR #35 (`feat/cmo-sarathi-eddsa-integration`)
-- **CMO Safeguard PR:** PR #9 (`chore/cmo-production-environment-safeguard`)
+- **CMO (`BHIV-Engineering-Exchange/bhiv-cmo-agent`):** PR #8 (`feat/cmo-masterdb-sarathi-eddsa`, previously reviewed head `e838d426ceec4a27a845023c57501d4aeed7c259`)
+- **MasterDB (`BHIV-Engineering-Exchange/bhiv-masterdb-ingestion-certification-service`):** PR #35 (`feat/cmo-sarathi-eddsa-integration`, previously reviewed head `b5a83e4578125b0268b0a8e51010261feeafcff9`)
+- **CMO Safeguard PR:** PR #9 (`chore/cmo-production-environment-safeguard`, head `7c4949c490873708347e0e42a4f7e7797e9a2534`)
 
 ---
 
 ## 1. CMO Implementation (`bhiv-cmo-agent`)
 
-- **Per-Request Sarathi EdDSA (`sarathi_token_provider.py`):**
+- **Per-Request Sarathi EdDSA (`src/evidence_rag/api/sarathi_token_provider.py`):**
   - Exported Contract v1.5 helpers (`compute_input_hash`, `compute_decision_hash`, `compute_decision_id`, `build_decision_signing_bytes`, `build_canonical_body_bytes`, `sign_enforce_request`, `build_signed_enforce_request`).
   - Removed `unsigned-local-test` placeholder; missing `decision_private_key`, `signing_private_key`, or `api_key` fails closed before network access.
-  - Added sanitized Sarathi refusal logging (`status`, `error_code`, `trace_id`, `execution_id`, `nonce`, UTC `timestamp` — never logging tokens or API keys).
-  - Production configuration (`config.py`) requires `https://` for `SARATHI_ENFORCE_URL` / `SARATHI_URL` and explicit `SARATHI_EVALUATOR_ID`, `SARATHI_ISSUER_ID`, and `SARATHI_DECISION_KEY_ID`.
-  - Outbound `SarathiTokenProvider` runs with `verify_pinned_signature=False` by default in production and relies on MasterDB's authoritative EdDSA signature verification.
-- **Capability Policy & `input_hash` Binding (`masterdb_client.py`):**
-  - Capability reads (`GET /tantra/capabilities/{id}` and `GET /tantra/capabilities/{id}/contract`, lines `394` & `413`) use confirmed policy `masterdb.read@v1`.
-  - Outbound calls bind `input_hash` to the actual HTTP `method`, `path`, and `body_sha256`.
-- **Inbound Single-Pass Auth (`routes/masterdb.py`):**
-  - Removed duplicate `Depends(resolve_tantra_identity)` from `POST /api/v1/masterdb/validate-records` so `_resolve_identity_with_policy` authenticates the inbound token once with active `jti` replay protection.
+  - Enforces `https://` for `SARATHI_ENFORCE_URL` / `SARATHI_URL` inside `acquire_token` in production before any credential transmission, and `validate_runtime_configuration` (`config.py`) requires explicit `SARATHI_EVALUATOR_ID`, `SARATHI_ISSUER_ID`, and `SARATHI_DECISION_KEY_ID` env vars in production.
+  - Refusal logging reads Sarathi's `error` field first (falling back to `error_code`, `code`, `detail`) and logs `status`, `error_code`, `trace_id`, `execution_id`, `nonce`, and UTC `timestamp` (never tokens or API keys).
+  - Outbound `SarathiTokenProvider` runs with `verify_pinned_signature=False` by default in production and relies on MasterDB's authoritative EdDSA verification.
+- **Capability Policy & `input_hash` Binding (`src/evidence_rag/api/masterdb_client.py`):**
+  - Capability reads (`GET /tantra/capabilities/{id}` and `GET /tantra/capabilities/{id}/contract`, lines `398` & `417`) use confirmed policy `masterdb.read@v1`.
+  - Outbound calls (including `PATCH` in `update_remote_workflow`) bind `input_hash` to `method`, `path`, and canonical sorted-key `body_sha256` (`json.dumps(json_body, separators=(",", ":"), sort_keys=True, default=str)`). Sarathi does not recompute `input_hash`.
+- **Inbound Single-Pass Auth (`src/evidence_rag/api/routes/masterdb.py`):**
+  - `POST /api/v1/masterdb/validate-records` uses `_require_bearer_header` (401 before body validation without consuming `jti`) and `_resolve_identity_with_policy` once with active replay protection.
 
 ---
 
@@ -27,9 +27,9 @@
 
 - **Sarathi EdDSA Verifier (`auth/service.py`):**
   - `EdDSA` (`Ed25519`) only, pinned RFC 7638 `kid` list, `strict_aud: True`, required `exp`/`nbf`/`iat`/`jti`/`sub`/`sarathi:trace_id`/`sarathi:execution_id`, `sarathi:verdict == "ALLOW"`, atomic PostgreSQL replay store, and `decision_sub` logged in `ALLOW:VERIFIED_SARATHI_IDENTITY`.
-  - Production mode rejects non-production issuer `https://sarathi.nonprod.invalid/authority` and known throwaway non-prod `kid`s.
+  - Production mode rejects exact non-production issuer `https://sarathi.nonprod.invalid/authority` and official non-prod throwaway kid `619dc8d117f5b6ceb94dd92594e17cb613e0f2a505bde77b53e0f5ca47c6f47c`.
 - **Entitlement & Policy Enforcement (`api/cmo.py`, `api/pravah.py`, `auth/sarathi_registry.py`):**
-  - `AUTH_ENTITLED_APPS_<EVALUATOR_ID>` (`capability_registry_service.py:160-198`) is the single authoritative `CMO_AGENT` entitlement source.
+  - `AUTH_ENTITLED_APPS_<EVALUATOR_ID>` (`services/capability_registry_service.py:160-198`) is the single authoritative `CMO_AGENT` entitlement source.
   - Service identities require explicit `AUTH_ALLOWED_TENANTS_<EVALUATOR_ID>` (`403` if unset).
-  - Workflow `request_id` is validated in both body and path (`^[A-Za-z0-9._:/-]{1,128}$`).
-  - `POST /pravah/events` (`api/pravah.py:78`) enforces fail-closed per-caller `allowed_topics` and `allowed_entity_types`.
+  - Workflow `request_id` is validated in body and path (`^[A-Za-z0-9._:/-]{1,128}$`). **Compatibility note for Kavy:** this rule applies to all callers on `/cmo/workflows`, so any pre-existing record with an ID outside `^[A-Za-z0-9._:/-]{1,128}$` would receive `422` on `GET`/`PATCH`.
+  - `POST /pravah/events` (`api/pravah.py:79-94`) enforces fail-closed per-caller `allowed_topics` and `allowed_entity_types` (`403` when unset or disallowed), after binding `event.producer` to `identity.actor` (`api/pravah.py:78`).

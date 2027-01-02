@@ -15,8 +15,8 @@
 
 ## 2. Safeguard Remediation
 
-1. **CMO Safeguard Draft PR #9 (Prepared):** `https://github.com/BHIV-Engineering-Exchange/bhiv-cmo-agent/pull/9` (`chore/cmo-production-environment-safeguard`) binds `jobs.deploy` and `jobs.rollback` to `environment: production` (CI run `52914921484` `success`).
-2. **GitHub Admin Action Required (Both Repos):**
+1. **CMO Safeguard Draft PR #9 (Prepared):** `https://github.com/BHIV-Engineering-Exchange/bhiv-cmo-agent/pull/9` (`chore/cmo-production-environment-safeguard`) binds `jobs.deploy` and `jobs.rollback` to `environment: production` (CI run `52914921484` `success`). Note: per GitHub's environment behavior, naming `environment: production` in a workflow only gates deployments once an administrator creates/configures `production` with `required_reviewers`; otherwise GitHub auto-creates it with no protection rules.
+2. **GitHub Admin Action Required (First, in Both Repos):**
    - Create `production` environment in `bhiv-cmo-agent`.
    - Configure independent `required_reviewers`, `prevent_self_review: true`, `can_admins_bypass: false`, and `deployment_branch_policy: protected_branches: true` (`main`) in both repositories.
-   - Restrict `deploy` triggers to `workflow_dispatch` or behind verified environment reviewer gates before merging PR #8 and PR #35.
+   - Merge PR #9 only after `production` environment protection is active, and merge PR #8 only after all cutover preconditions in `CMO_MASTERDB_EDDSA_FINAL_CLOSURE_READINESS.md` are satisfied.

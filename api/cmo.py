@@ -60,13 +60,12 @@ _SAFE_REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9._:/-]{1,128}$")
 
 
 def _validate_request_id(request_id: str) -> str:
-    rid = (request_id or "").strip()
-    if not _SAFE_REQUEST_ID_RE.fullmatch(rid):
+    if not isinstance(request_id, str) or not _SAFE_REQUEST_ID_RE.fullmatch(request_id):
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail="Invalid request_id: must match ^[A-Za-z0-9._:/-]{1,128}$.",
         )
-    return rid
+    return request_id
 
 
 def _resolve_tenant_id(identity: AuthIdentity, requested_tenant: Optional[str]) -> str:

@@ -226,12 +226,10 @@ class AuthService:
             if ("EDDSA" in configured_algs or sarathi_flag) and not self._sarathi_pinned_keys:
                 raise RuntimeError("AUTH_SARATHI_PINNED_KEYS or AUTH_SARATHI_PINNED_KEYS_PATH must be configured when EdDSA is enabled in production.")
             if self._sarathi_enabled:
-                if "nonprod" in self._sarathi_issuer.lower() or "invalid" in self._sarathi_issuer.lower():
+                if self._sarathi_issuer == "https://sarathi.nonprod.invalid/authority":
                     raise RuntimeError(f"Non-production Sarathi issuer is prohibited in production: {self._sarathi_issuer}")
                 _nonprod_throwaway_kids = {
                     "619dc8d117f5b6ceb94dd92594e17cb613e0f2a505bde77b53e0f5ca47c6f47c",
-                    "d5910b9e253e63720d4b31c102883c1738ed7c3f054b14d9f1b993045b2f8d9c",
-                    "7a548d290466c496a951485e6a40b1593c98be8ef71c68c960fc253e751482c8",
                 }
                 bad_kids = set(self._sarathi_pinned_keys.keys()) & _nonprod_throwaway_kids
                 if bad_kids:
@@ -549,9 +547,9 @@ class AuthService:
         return get_sarathi_replay_store()
 
     @staticmethod
-    def _validate_safe_identifier(value: Any, field_name: str) -> Optional[str]:
+    def _validate_safe_identifier(value: Any, field_name: str) -> str:
         if value is None:
-            return None
+            raise AuthTokenError(f"Token is missing required {field_name}.")
         if not isinstance(value, str) or not _SAFE_TRACE_ID_RE.fullmatch(value):
             raise AuthTokenError(f"Invalid characters or length in {field_name}.")
         return value
@@ -588,7 +586,7 @@ class AuthService:
                 audience=self._sarathi_audience,
                 leeway=_SARATHI_LEEWAY_SECONDS,
                 options={
-                    "require": ["exp", "nbf", "iat", "iss", "aud", "jti", "sub"],
+                    "require": ["exp", "nbf", "iat", "iss", "aud", "jti", "sub", "sarathi:trace_id", "sarathi:execution_id"],
                     "verify_exp": False,
                     "verify_nbf": False,
                     "strict_aud": True,
