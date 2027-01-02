@@ -132,7 +132,7 @@ def test_pinned_key_rotation_and_rfc7638_thumbprint():
         parse_pinned_ed25519_keys(json.dumps({"not-hex": x1}))
 
 
-def test_official_nonprod_sample_jwt_and_jwks(tmp_path):
+def test_self_minted_nonprod_sample_jwt_and_jwks(tmp_path):
     assert compute_rfc7638_ed25519_thumbprint(SAMPLE_X) == SAMPLE_KID
     priv, _, _ = _new_ed25519_keypair()
     callers = {
@@ -584,6 +584,18 @@ def test_official_nonprod_decision_and_signed_request_vectors():
             ),
         },
     }
+
+    # Verify decision signature using official throwaway decision public key
+    dec_pub = Ed25519PublicKey.from_public_bytes(
+        bytes.fromhex("33490a5ee7ce06001b3aea05d80b14dd9082b7731f576bcbb732f515edf4c849")
+    )
+    first_ten = {k: decision[k] for k in (
+        "schema_version", "trace_id", "input_hash", "decision_id", "decision_hash",
+        "verdict", "policy_reference", "evaluator_id", "enforcement_binding", "timestamp",
+    )}
+    first_ten_bytes = json.dumps(first_ten, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    sig_val = decision["signature"]["value"]
+    dec_pub.verify(base64.urlsafe_b64decode(sig_val + ("=" * (-len(sig_val) % 4))), first_ten_bytes)
 
     # Verify decision_hash formula
     dh_input = json.dumps(

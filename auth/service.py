@@ -76,6 +76,7 @@ def log_security_decision(
     trace_id: Optional[str] = None,
     execution_id: Optional[str] = None,
     jti: Optional[str] = None,
+    decision_sub: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Structured security decision logger following MASTERDB audit conventions."""
     cid = correlation_id or trace_id or uuid.uuid4().hex
@@ -94,6 +95,8 @@ def log_security_decision(
         record["execution_id"] = execution_id
     if jti:
         record["jti"] = jti
+    if decision_sub:
+        record["decision_sub"] = decision_sub
     msg = json.dumps(record, sort_keys=True)
     if outcome == "DENY":
         logger.warning("SECURITY_DECISION: %s", msg)
@@ -222,6 +225,15 @@ class AuthService:
 
             if ("EDDSA" in configured_algs or sarathi_flag) and not self._sarathi_pinned_keys:
                 raise RuntimeError("AUTH_SARATHI_PINNED_KEYS or AUTH_SARATHI_PINNED_KEYS_PATH must be configured when EdDSA is enabled in production.")
+            if self._sarathi_enabled:
+                if self._sarathi_issuer == "https://sarathi.nonprod.invalid/authority":
+                    raise RuntimeError(f"Non-production Sarathi issuer is prohibited in production: {self._sarathi_issuer}")
+                _nonprod_throwaway_kids = {
+                    "619dc8d117f5b6ceb94dd92594e17cb613e0f2a505bde77b53e0f5ca47c6f47c",
+                }
+                bad_kids = set(self._sarathi_pinned_keys.keys()) & _nonprod_throwaway_kids
+                if bad_kids:
+                    raise RuntimeError(f"Non-production throwaway Sarathi kid(s) prohibited in production: {sorted(bad_kids)}")
             if self._sarathi_enabled and sarathi_replay_store is None:
                 from services.vajra.schema import resolve_vajra_database_url
                 replay_db_url = resolve_vajra_database_url(
@@ -535,9 +547,9 @@ class AuthService:
         return get_sarathi_replay_store()
 
     @staticmethod
-    def _validate_safe_identifier(value: Any, field_name: str) -> Optional[str]:
+    def _validate_safe_identifier(value: Any, field_name: str) -> str:
         if value is None:
-            return None
+            raise AuthTokenError(f"Token is missing required {field_name}.")
         if not isinstance(value, str) or not _SAFE_TRACE_ID_RE.fullmatch(value):
             raise AuthTokenError(f"Invalid characters or length in {field_name}.")
         return value
@@ -574,9 +586,10 @@ class AuthService:
                 audience=self._sarathi_audience,
                 leeway=_SARATHI_LEEWAY_SECONDS,
                 options={
-                    "require": ["exp", "nbf", "iat", "iss", "aud", "jti", "sub"],
+                    "require": ["exp", "nbf", "iat", "iss", "aud", "jti", "sub", "sarathi:trace_id", "sarathi:execution_id"],
                     "verify_exp": False,
                     "verify_nbf": False,
+                    "strict_aud": True,
                 },
             )
         except jwt.InvalidTokenError as exc:
@@ -658,6 +671,7 @@ class AuthService:
                 trace_id=trace_id,
                 execution_id=execution_id,
                 jti=jti.strip(),
+                decision_sub=sub.strip(),
             )
         return AuthIdentity(
             actor=caller.evaluator_id,
@@ -674,6 +688,8 @@ class AuthService:
             policy_reference=str(policy_ref).strip(),
             trace_id=trace_id,
             execution_id=execution_id,
+            allowed_topics=list(caller.allowed_topics),
+            allowed_entity_types=list(caller.allowed_entity_types),
         )
 
     def decode_token(

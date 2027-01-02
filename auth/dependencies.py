@@ -24,10 +24,18 @@ from auth.service import AuthService, AuthTokenError, log_security_decision
 _SARATHI_ROUTE_BINDINGS: Tuple[Tuple[str, str, Tuple[str, ...]], ...] = (
     ("GET", "/production/health", ("masterdb.read@v1",)),
     ("GET", "/production/audit", ("masterdb.vajra.audit.read@v1",)),
+    ("GET", "/tantra/capabilities/", ("masterdb.read@v1", "masterdb.capabilities.read@v1")),
     ("GET", "/tantra/capabilities", ("masterdb.read@v1", "masterdb.capabilities.read@v1")),
     ("POST", "/tantra/access/request", ("masterdb.tantra.access.request@v1",)),
     ("POST", "/access/request", ("masterdb.tantra.access.request@v1",)),
     ("POST", "/capabilities/access/request", ("masterdb.tantra.access.request@v1",)),
+    ("GET", "/cmo/workflows", ("masterdb.cmo.workflows.read@v1",)),
+    ("POST", "/cmo/workflows", ("masterdb.cmo.workflows.write@v1",)),
+    ("PATCH", "/cmo/workflows/", ("masterdb.cmo.workflows.write@v1",)),
+    ("POST", "/pravah/events", ("masterdb.pravah.events.write@v1",)),
+    ("GET", "/pravah/ledger", ("masterdb.pravah.ledger.read@v1",)),
+    ("GET", "/pravah/events/", ("masterdb.pravah.ledger.read@v1",)),
+    ("GET", "/pravah/state/", ("masterdb.pravah.ledger.read@v1",)),
     ("GET", "/vajra/intelligence/events", ("masterdb.vajra.read@v1",)),
     ("GET", "/vajra/intelligence/permissions/status", ("masterdb.vajra.read@v1",)),
     ("GET", "/vajra/users/", ("masterdb.vajra.read@v1",)),
@@ -296,6 +304,18 @@ def require_admin_operator(identity: AuthIdentity = Depends(get_identity)):
     if not find_privileged_roles(identity.roles) and (identity.actor.lower() not in admin_actors):
         raise HTTPException(status_code=403, detail="DENY:INSUFFICIENT_ROLE")
     return identity
+
+
+def require_pravah_event_writer(identity: AuthIdentity = Depends(get_identity)) -> AuthIdentity:
+    """Allow privileged human admin/operator OR narrowly scoped Sarathi service writer (never grants admin role)."""
+    if identity.is_service_identity:
+        if identity.policy_reference != "masterdb.pravah.events.write@v1":
+            raise HTTPException(
+                status_code=403,
+                detail="DENY:POLICY_MISMATCH: Service caller requires masterdb.pravah.events.write@v1.",
+            )
+        return identity
+    return require_admin_operator(identity)
 
 
 def require_scope(required_scope: str):

@@ -8,7 +8,7 @@ import time
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
-from auth.dependencies import get_identity, require_admin_operator
+from auth.dependencies import get_identity, require_admin_operator, require_pravah_event_writer
 from auth.models import AuthIdentity
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -69,13 +69,29 @@ class DeterministicRunRequest(BaseModel):
 async def ingest_event(
     event: PravahEvent,
     request: Request,
-    identity: AuthIdentity = Depends(require_admin_operator),
+    identity: AuthIdentity = Depends(require_pravah_event_writer),
 ) -> EventIngestResponse:
     """
     Ingest a validated event into the Pravah replay ledger and execute
     state machine transition with strict concurrency control.
     """
     event.producer = identity.actor
+    if identity.is_service_identity:
+        if not identity.allowed_topics or not identity.allowed_entity_types:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="DENY:PRAVAH_SCOPE_NOT_CONFIGURED: Service caller lacks explicit allowed_topics/allowed_entity_types.",
+            )
+        if event.topic not in identity.allowed_topics:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"DENY:PRAVAH_TOPIC_FORBIDDEN: Topic '{event.topic}' is not allowed for caller.",
+            )
+        if event.entity_type not in identity.allowed_entity_types:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"DENY:PRAVAH_ENTITY_TYPE_FORBIDDEN: Entity type '{event.entity_type}' is not allowed for caller.",
+            )
     pipeline = _get_pipeline(request)
     try:
         entry, state = await pipeline.process_event(event)
