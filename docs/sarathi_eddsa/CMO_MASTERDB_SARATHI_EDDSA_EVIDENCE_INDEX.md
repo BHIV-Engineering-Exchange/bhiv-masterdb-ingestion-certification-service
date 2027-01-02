@@ -11,7 +11,7 @@
 | 1 | Correct `/tantra/capabilities` paths & `masterdb.read@v1` | `src/evidence_rag/api/masterdb_client.py` lines `398`, `417`, `496`, `539` | **VERIFIED** (`test_multi_request_token_acquisition_for_capability_and_intelligence`). |
 | 2 | Fresh Sarathi token for every MasterDB request & retry | `src/evidence_rag/api/sarathi_token_provider.py` (`build_signed_enforce_request`, `acquire_token`); `masterdb_client.py` (`_request` `header_factory`) | **VERIFIED** (`test_a3_real_outbound_http_path_with_mock_transport`, `test_fresh_jti_per_retry_and_no_cross_audience_forwarding`). |
 | 3 | Single authoritative `AUTH_ENTITLED_APPS_<EVALUATOR_ID>` enforcement | `api/cmo.py` lines `46`–`55`; `services/capability_registry_service.py` lines `160`–`198` | **VERIFIED** (`test_auth_entitled_apps_env_enforced_when_registry_entitlements_empty` + `test_section_b_http_repeated_sub_case_insensitive_and_request_id_and_pravah_scope`). |
-| 4 | `trace_id` & `execution_id` validation (`[A-Za-z0-9._:/-]`, max 128 chars) | `src/evidence_rag/api/sarathi_token_provider.py` line `26`, `183`; `auth/service.py` line `62`, `626`–`627` | **VERIFIED** (`test_trace_id_validation_and_prod_pinned_key_isolation`, `test_section_c_masterdb_hardening_checks`). |
+| 4 | `trace_id` & `execution_id` validation (`[A-Za-z0-9._:/-]`, max 128 chars) | `src/evidence_rag/api/sarathi_token_provider.py` line `26`, `183`; `auth/service.py` line `62`, `624`–`625` | **VERIFIED** (`test_trace_id_validation_and_prod_pinned_key_isolation`, `test_section_c_masterdb_hardening_checks`). |
 
 ---
 

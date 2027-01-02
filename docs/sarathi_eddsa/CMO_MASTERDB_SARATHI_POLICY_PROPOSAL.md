@@ -8,7 +8,7 @@
 ## 1. Proposed Caller Configuration Examples (NOT Registered / NOT Active)
 
 ### A. Time-Limited Verification Caller (First Authorization — Read-Only Check Only)
-Registered under its own separate verification evaluator ID, with its own keys, `aud=masterdb`, and an explicit end date (production CMO must **not** run on this caller):
+Registered under its own separate verification evaluator ID, with its own dedicated credentials/keys, `aud=masterdb`, approved test tenant, shared replay DB, **only `masterdb.read@v1`**, and an explicit end date (remove caller authorization at the approved end date; production CMO must **not** run on this caller):
 
 ```json
 {
@@ -22,7 +22,25 @@ Registered under its own separate verification evaluator ID, with its own keys, 
 ```
 
 ### B. Production Caller (`bhiv.cmo.agent.prod.v1` — Separate Later Registration)
-Requires its own approval, own keys, proof of possession, direct 64-hex comparison, MasterDB policy confirmations, and Hemanth's caller authorization. Marked policies other than `masterdb.read@v1` remain **unconfirmed (`confirmed: False`)**:
+Requires its own separate registration, dedicated credentials/keys, proof of possession, direct 64-hex comparison, MasterDB policy confirmations, and Hemanth's caller-specific authorization.
+
+**Initial Production Caller Authorization (Only Confirmed Policy):**
+Initially authorized with **only** `masterdb.read@v1` (`masterdb:read`, `masterdb:capabilities:read`):
+
+```json
+{
+  "bhiv.cmo.agent.prod.v1": {
+    "enabled": true,
+    "roles": ["ecosystem-reader"],
+    "scopes": ["masterdb:capabilities:read"],
+    "allowed_policies": ["masterdb.read@v1"],
+    "allowed_operations": ["masterdb:read"]
+  }
+}
+```
+
+**Proposed End-State Caller Configuration (Requires Individual Policy Confirmation & Hemanth Caller Authorization):**
+Other policies (`confirmed: False`) and operations must be added individually only after MasterDB confirmation and Hemanth's caller-specific authorization:
 
 ```json
 {

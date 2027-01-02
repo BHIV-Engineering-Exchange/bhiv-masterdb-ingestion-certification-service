@@ -1,8 +1,8 @@
 # CMO–MasterDB Sarathi EdDSA Implementation Report
 
 **Repositories & Draft PRs (`REVIEW ONLY — DO NOT MERGE OR DEPLOY`):**
-- **CMO (`BHIV-Engineering-Exchange/bhiv-cmo-agent`):** PR #8 (`feat/cmo-masterdb-sarathi-eddsa`, previously reviewed head `e838d426ceec4a27a845023c57501d4aeed7c259`)
-- **MasterDB (`BHIV-Engineering-Exchange/bhiv-masterdb-ingestion-certification-service`):** PR #35 (`feat/cmo-sarathi-eddsa-integration`, previously reviewed head `b5a83e4578125b0268b0a8e51010261feeafcff9`)
+- **CMO (`BHIV-Engineering-Exchange/bhiv-cmo-agent`):** PR #8 (`feat/cmo-masterdb-sarathi-eddsa`, reviewed baseline head `ab0d2ba264bebcf6677ec09698a59a1544a1f443`; local test-only update tested prior to final docs-only commit)
+- **MasterDB (`BHIV-Engineering-Exchange/bhiv-masterdb-ingestion-certification-service`):** PR #35 (`feat/cmo-sarathi-eddsa-integration`, reviewed baseline head `6195f8a864c213e57fc710c0f95eb4d00da4d234`; local test-only update tested prior to final docs-only commit)
 - **CMO Safeguard PR:** PR #9 (`chore/cmo-production-environment-safeguard`, head `7c4949c490873708347e0e42a4f7e7797e9a2534`)
 
 ---
@@ -31,5 +31,5 @@
 - **Entitlement & Policy Enforcement (`api/cmo.py`, `api/pravah.py`, `auth/sarathi_registry.py`):**
   - `AUTH_ENTITLED_APPS_<EVALUATOR_ID>` (`services/capability_registry_service.py:160-198`) is the single authoritative `CMO_AGENT` entitlement source.
   - Service identities require explicit `AUTH_ALLOWED_TENANTS_<EVALUATOR_ID>` (`403` if unset).
-  - Workflow `request_id` is validated in body and path (`^[A-Za-z0-9._:/-]{1,128}$`). **Compatibility note for Kavy:** this rule applies to all callers on `/cmo/workflows`, so any pre-existing record with an ID outside `^[A-Za-z0-9._:/-]{1,128}$` would receive `422` on `GET`/`PATCH`.
+  - Workflow `request_id` is validated in body and path (`^[A-Za-z0-9._:/-]{1,128}$`). **CMO Proposal ID Compatibility Note for Kavy:** `ProposalEvaluateRequest` (`src/evidence_rag/api/schemas.py:84-85`) and `CampaignPlanCreateRequest` (`src/evidence_rag/api/cmo_ops_schemas.py:27`) in CMO impose no regex restriction on `proposal_id`/`request_id`, so IDs containing whitespace or characters outside `^[A-Za-z0-9._:/-]{1,128}$` are accepted by CMO and would receive `422` if forwarded to MasterDB `/cmo/workflows` (CMO behavior left unchanged pending separate authorization). Similarly, any pre-existing MasterDB record outside `^[A-Za-z0-9._:/-]{1,128}$` would receive `422` on `GET`/`PATCH`.
   - `POST /pravah/events` (`api/pravah.py:79-94`) enforces fail-closed per-caller `allowed_topics` and `allowed_entity_types` (`403` when unset or disallowed), after binding `event.producer` to `identity.actor` (`api/pravah.py:78`).
